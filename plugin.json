@@ -3,6 +3,7 @@
   "displayName": "agy-guard",
   "version": "0.1.0",
   "description": "100% local, zero-dependency runtime safety guard, pre-write snapshotter, and offline plugin security auditor for Google Antigravity.",
+  "logo": "assets/logo.svg",
   "author": {
     "name": "Mr.Joeji",
     "url": "https://github.com/q18270781127-ai"

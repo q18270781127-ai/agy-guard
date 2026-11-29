@@ -21,6 +21,7 @@ const RUNTIME_FILES = [
 
 const OPTIONAL_FILES = [
   "LICENSE",
+  "assets/logo.svg",
   "README.md",
   "README.zh-CN.md",
   "SECURITY.md",
