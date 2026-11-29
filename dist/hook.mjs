@@ -2,7 +2,7 @@
 
 
 // src/hook/handler.ts
-import path4 from "node:path";
+import path5 from "node:path";
 
 // src/config.ts
 import fs from "node:fs";
@@ -256,6 +256,15 @@ function isInsideAllowedWriteRoots(raw, ctx) {
   if (!resolved) return false;
   const roots = getAllowedRoots(ctx);
   return roots.some((root) => isStrictDescendant(resolved, root, platform));
+}
+function isInsideWorkspace(raw, ctx) {
+  const platform = inferPlatform(ctx);
+  const resolved = resolveTargetPath(raw, ctx);
+  if (!resolved) return false;
+  const wsRoots = (ctx.workspacePaths.length > 0 ? ctx.workspacePaths : [ctx.cwd]).map(
+    (r) => resolveTargetPath(r, { ...ctx, platform })
+  );
+  return wsRoots.some((root) => isStrictDescendant(resolved, root, platform));
 }
 function isRootOrCriticalSystemPath(raw, ctx) {
   const trimmed = raw.trim().replace(/^['"]|['"]$/g, "");
@@ -931,6 +940,297 @@ function appendLog(dataDir, entry) {
   }
 }
 
+// src/snapshot/store.ts
+import crypto from "node:crypto";
+import fs3 from "node:fs";
+import path4 from "node:path";
+var EXCLUDED_DIRS = /* @__PURE__ */ new Set([".git", "node_modules", "dist", "build", ".venv", ".test-dist"]);
+var DELETE_OR_MOVE_COMMANDS = /* @__PURE__ */ new Set([
+  "rm",
+  "rm.exe",
+  "del",
+  "erase",
+  "rd",
+  "rmdir",
+  "remove-item",
+  "ri",
+  "mv",
+  "move",
+  "move-item"
+]);
+function getWorkspaceKey(workspaceRoot) {
+  const platform = /^[a-zA-Z]:[\\/]/.test(workspaceRoot) ? "win32" : inferPlatform({
+    cwd: workspaceRoot,
+    workspacePaths: [workspaceRoot],
+    homeDir: workspaceRoot
+  });
+  const norm = normalizeForCompare(workspaceRoot, platform);
+  return crypto.createHash("sha1").update(norm).digest("hex").slice(0, 16);
+}
+function getSnapshotsRoot(dataDir) {
+  return path4.join(dataDir, "snapshots");
+}
+function getBlobsRoot(dataDir) {
+  return path4.join(getSnapshotsRoot(dataDir), "blobs");
+}
+function getBlobPath(dataDir, sha256) {
+  return path4.join(getBlobsRoot(dataDir), sha256.slice(0, 2), sha256);
+}
+function toPosixRel(wsRoot, absPath) {
+  return path4.relative(wsRoot, absPath).replace(/\\/g, "/");
+}
+function extractCommandTargets(commandLine, ctx) {
+  const cmds = parseShellCommands(commandLine);
+  const targets = [];
+  for (const cmd of cmds) {
+    if (DELETE_OR_MOVE_COMMANDS.has(cmd.executable)) {
+      const pos = cmd.positionals;
+      for (const p of pos) {
+        let cleaned = p;
+        if (cleaned.endsWith("/*") || cleaned.endsWith("\\*")) {
+          cleaned = cleaned.slice(0, -2) || ".";
+        }
+        if (cleaned === "." || cleaned === "./" || cleaned === ".\\") continue;
+        if (isInsideWorkspace(cleaned, ctx)) {
+          targets.push(resolveTargetPath(cleaned, ctx));
+        }
+      }
+    } else if (cmd.executable === "git" && cmd.positionals.length >= 2) {
+      const sub = cmd.positionals[0].toLowerCase();
+      if (sub === "checkout" || sub === "restore") {
+        for (const p of cmd.positionals.slice(1)) {
+          if (p === "--" || p === ".") continue;
+          if (isInsideWorkspace(p, ctx)) {
+            const resolved = resolveTargetPath(p, ctx);
+            if (fs3.existsSync(resolved)) targets.push(resolved);
+          }
+        }
+      }
+    }
+  }
+  return targets;
+}
+function collectFilesFromTarget(absTarget, wsRoot, maxFileBytes, collected, state) {
+  if (state.skippedReason) return;
+  let lstat = null;
+  try {
+    lstat = fs3.lstatSync(absTarget);
+  } catch {
+    const rel2 = toPosixRel(wsRoot, absTarget);
+    if (rel2 && !rel2.startsWith("..")) {
+      collected.set(rel2, { absPath: absTarget, existed: false, size: 0 });
+    }
+    return;
+  }
+  if (lstat.isSymbolicLink()) return;
+  const baseName = path4.basename(absTarget);
+  if (lstat.isDirectory()) {
+    if (EXCLUDED_DIRS.has(baseName)) return;
+    let entries = [];
+    try {
+      entries = fs3.readdirSync(absTarget, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      collectFilesFromTarget(
+        path4.join(absTarget, entry.name),
+        wsRoot,
+        maxFileBytes,
+        collected,
+        state
+      );
+      if (state.skippedReason) return;
+    }
+    return;
+  }
+  if (!lstat.isFile()) return;
+  const rel = toPosixRel(wsRoot, absTarget);
+  if (!rel || rel.startsWith("..")) return;
+  const parts = rel.split("/");
+  if (parts.some((seg) => EXCLUDED_DIRS.has(seg))) return;
+  if (lstat.size > maxFileBytes) {
+    state.skippedReason = `file ${rel} exceeds maxFileBytes (${lstat.size} > ${maxFileBytes})`;
+    return;
+  }
+  if (state.totalBytes + lstat.size > state.maxSnapshotBytes) {
+    state.skippedReason = `snapshot exceeds maxSnapshotBytes (${state.maxSnapshotBytes})`;
+    return;
+  }
+  const bytes = fs3.readFileSync(absTarget);
+  state.totalBytes += bytes.length;
+  collected.set(rel, { absPath: absTarget, existed: true, bytes, size: bytes.length });
+}
+function getDirectorySizeBytes(dir) {
+  if (!fs3.existsSync(dir)) return 0;
+  let total = 0;
+  for (const entry of fs3.readdirSync(dir, { withFileTypes: true })) {
+    const full = path4.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      total += getDirectorySizeBytes(full);
+    } else if (entry.isFile()) {
+      total += fs3.statSync(full).size;
+    }
+  }
+  return total;
+}
+function makeSnapshotId(wsBucketDir, stepIdx) {
+  const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.-]/g, "");
+  const base = `${stamp}_${stepIdx ?? 0}`;
+  let candidate = base;
+  let n = 1;
+  while (fs3.existsSync(path4.join(wsBucketDir, candidate))) {
+    candidate = `${base}_${n++}`;
+  }
+  return candidate;
+}
+function capturePreToolSnapshot(input) {
+  if (!input.config.snapshot.enabled) return void 0;
+  const wsRoot = path4.resolve(input.ctx.workspacePaths[0] ?? input.ctx.cwd);
+  const rawTargets = [];
+  if (input.toolName === "run_command" && input.commandLine) {
+    rawTargets.push(...extractCommandTargets(input.commandLine, input.ctx));
+  } else {
+    for (const t of input.fileTargets) {
+      if (isInsideWorkspace(t, input.ctx)) {
+        rawTargets.push(resolveTargetPath(t, input.ctx));
+      }
+    }
+  }
+  if (rawTargets.length === 0) return void 0;
+  const collected = /* @__PURE__ */ new Map();
+  const state = {
+    totalBytes: 0,
+    maxSnapshotBytes: input.config.snapshot.maxSnapshotBytes
+  };
+  for (const target of rawTargets) {
+    collectFilesFromTarget(
+      target,
+      wsRoot,
+      input.config.snapshot.maxFileBytes,
+      collected,
+      state
+    );
+    if (state.skippedReason) {
+      appendLog(input.dataDir, {
+        t: (/* @__PURE__ */ new Date()).toISOString(),
+        event: "SnapshotSkip",
+        toolName: input.toolName,
+        error: state.skippedReason
+      });
+      return void 0;
+    }
+  }
+  if (collected.size === 0) return void 0;
+  const blobsRoot = getBlobsRoot(input.dataDir);
+  let currentTotal = getDirectorySizeBytes(blobsRoot);
+  if (currentTotal + state.totalBytes > input.config.snapshot.maxTotalBytes) {
+    gcSnapshots(input.dataDir, input.config);
+    currentTotal = getDirectorySizeBytes(blobsRoot);
+    if (currentTotal + state.totalBytes > input.config.snapshot.maxTotalBytes) {
+      appendLog(input.dataDir, {
+        t: (/* @__PURE__ */ new Date()).toISOString(),
+        event: "SnapshotSkip",
+        toolName: input.toolName,
+        error: "snapshot storage exceeds maxTotalBytes"
+      });
+      return void 0;
+    }
+  }
+  const wsKey = getWorkspaceKey(wsRoot);
+  const wsBucketDir = path4.join(getSnapshotsRoot(input.dataDir), wsKey);
+  fs3.mkdirSync(wsBucketDir, { recursive: true });
+  const id = makeSnapshotId(wsBucketDir, input.stepIdx);
+  const snapDir = path4.join(wsBucketDir, id);
+  fs3.mkdirSync(snapDir, { recursive: true });
+  const entries = [];
+  for (const [rel, item] of collected.entries()) {
+    if (!item.existed || !item.bytes) {
+      entries.push({ rel, size: 0, existed: false });
+      continue;
+    }
+    const sha256 = crypto.createHash("sha256").update(item.bytes).digest("hex");
+    const blobPath = getBlobPath(input.dataDir, sha256);
+    fs3.mkdirSync(path4.dirname(blobPath), { recursive: true });
+    if (!fs3.existsSync(blobPath)) {
+      fs3.writeFileSync(blobPath, item.bytes);
+    }
+    entries.push({ rel, sha256, size: item.size, existed: true });
+  }
+  const manifest = {
+    id,
+    createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+    workspaceRoot: wsRoot,
+    conversationId: input.conversationId,
+    toolName: input.toolName,
+    command: input.commandLine,
+    files: entries
+  };
+  fs3.writeFileSync(path4.join(snapDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}
+`, "utf8");
+  return id;
+}
+function gcSnapshots(dataDir, config) {
+  const snapsRoot = getSnapshotsRoot(dataDir);
+  if (!fs3.existsSync(snapsRoot)) return { removedSnapshots: 0, removedBlobs: 0 };
+  const cutoffMs = Date.now() - config.snapshot.retentionDays * 24 * 60 * 60 * 1e3;
+  const allSnaps = [];
+  let removedSnapshots = 0;
+  for (const bucket of fs3.readdirSync(snapsRoot, { withFileTypes: true })) {
+    if (!bucket.isDirectory() || bucket.name === "blobs") continue;
+    const bucketPath = path4.join(snapsRoot, bucket.name);
+    for (const snapEntry of fs3.readdirSync(bucketPath, { withFileTypes: true })) {
+      if (!snapEntry.isDirectory()) continue;
+      const snapDir = path4.join(bucketPath, snapEntry.name);
+      const manifestPath = path4.join(snapDir, "manifest.json");
+      let createdMs = 0;
+      const refs = /* @__PURE__ */ new Set();
+      try {
+        const m = JSON.parse(fs3.readFileSync(manifestPath, "utf8"));
+        createdMs = Date.parse(m.createdAt) || 0;
+        for (const f of m.files) {
+          if (f.sha256) refs.add(f.sha256);
+        }
+      } catch {
+        createdMs = 0;
+      }
+      if (createdMs < cutoffMs) {
+        fs3.rmSync(snapDir, { recursive: true, force: true });
+        removedSnapshots++;
+      } else {
+        allSnaps.push({ dirPath: snapDir, createdMs, refs });
+      }
+    }
+  }
+  const blobsRoot = getBlobsRoot(dataDir);
+  if (getDirectorySizeBytes(blobsRoot) > config.snapshot.maxTotalBytes) {
+    allSnaps.sort((a, b) => a.createdMs - b.createdMs);
+    while (allSnaps.length > 0 && getDirectorySizeBytes(blobsRoot) > config.snapshot.maxTotalBytes) {
+      const oldest = allSnaps.shift();
+      fs3.rmSync(oldest.dirPath, { recursive: true, force: true });
+      removedSnapshots++;
+    }
+  }
+  const activeRefs = /* @__PURE__ */ new Set();
+  for (const s of allSnaps) {
+    for (const r of s.refs) activeRefs.add(r);
+  }
+  let removedBlobs = 0;
+  if (fs3.existsSync(blobsRoot)) {
+    for (const shard of fs3.readdirSync(blobsRoot, { withFileTypes: true })) {
+      if (!shard.isDirectory()) continue;
+      const shardDir = path4.join(blobsRoot, shard.name);
+      for (const blob of fs3.readdirSync(shardDir, { withFileTypes: true })) {
+        if (blob.isFile() && !activeRefs.has(blob.name)) {
+          fs3.rmSync(path4.join(shardDir, blob.name), { force: true });
+          removedBlobs++;
+        }
+      }
+    }
+  }
+  return { removedSnapshots, removedBlobs };
+}
+
 // src/hook/handler.ts
 function buildPathContext(payload, homeDir) {
   const cwd = typeof payload.cwd === "string" && payload.cwd.trim() ? payload.cwd : process.cwd();
@@ -954,7 +1254,7 @@ function extractFileTargets(toolName, args, baseCwd) {
       if (item && typeof item === "object") {
         const p = item.path;
         if (typeof p === "string" && p.trim()) {
-          out.push(path4.isAbsolute(p) ? p : path4.resolve(editCwd, p));
+          out.push(path5.isAbsolute(p) ? p : path5.resolve(editCwd, p));
         }
       }
     }
@@ -969,7 +1269,11 @@ function handleSessionStartPayload(payload, opts = {}) {
   try {
     const ctx = buildPathContext(payload, homeDir);
     const config = loadConfig(ctx.workspacePaths, dataDir);
-    opts.onSessionStartGc?.(dataDir, config);
+    if (opts.onSessionStartGc) {
+      opts.onSessionStartGc(dataDir, config);
+    } else {
+      gcSnapshots(dataDir, config);
+    }
     appendLog(dataDir, {
       t: (/* @__PURE__ */ new Date()).toISOString(),
       event: "SessionStart",
@@ -1033,8 +1337,9 @@ function handlePreToolUsePayload(payload, opts = {}) {
       }
     }
     let snapshotId;
-    if (finalDecision !== "deny" && config.snapshot.enabled && opts.onPreWriteSnapshot) {
-      snapshotId = opts.onPreWriteSnapshot({
+    if (finalDecision !== "deny" && config.snapshot.enabled) {
+      const snapFn = opts.onPreWriteSnapshot ?? capturePreToolSnapshot;
+      snapshotId = snapFn({
         toolName,
         commandLine,
         fileTargets,

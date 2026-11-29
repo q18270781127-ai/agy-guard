@@ -1,8 +1,6 @@
-/**
- * Stub CLI entrypoint for Phase 1 scaffolding.
- */
-export function runCliStub(): void {
-  console.log("agy-guard 0.1.0");
-}
+import { runCli } from "./runner.js";
 
-runCliStub();
+const res = runCli(process.argv.slice(2));
+if (res.stdout) process.stdout.write(res.stdout);
+if (res.stderr) process.stderr.write(res.stderr);
+process.exit(res.exitCode);

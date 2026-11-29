@@ -11,6 +11,7 @@ import type { PathContext } from "../guard/paths.js";
 import { evaluateCommand, evaluateFileWrite, type GuardMatch } from "../guard/rules.js";
 import { formatDecisionReason } from "../i18n.js";
 import { appendLog } from "../log.js";
+import { capturePreToolSnapshot, gcSnapshots } from "../snapshot/store.js";
 
 export interface HookInputPayload {
   hookEventName?: string;
@@ -96,7 +97,11 @@ export function handleSessionStartPayload(
   try {
     const ctx = buildPathContext(payload, homeDir);
     const config = loadConfig(ctx.workspacePaths, dataDir);
-    opts.onSessionStartGc?.(dataDir, config);
+    if (opts.onSessionStartGc) {
+      opts.onSessionStartGc(dataDir, config);
+    } else {
+      gcSnapshots(dataDir, config);
+    }
     appendLog(dataDir, {
       t: new Date().toISOString(),
       event: "SessionStart",
@@ -174,8 +179,9 @@ export function handlePreToolUsePayload(
     }
 
     let snapshotId: string | undefined;
-    if (finalDecision !== "deny" && config.snapshot.enabled && opts.onPreWriteSnapshot) {
-      snapshotId = opts.onPreWriteSnapshot({
+    if (finalDecision !== "deny" && config.snapshot.enabled) {
+      const snapFn = opts.onPreWriteSnapshot ?? capturePreToolSnapshot;
+      snapshotId = snapFn({
         toolName,
         commandLine,
         fileTargets,

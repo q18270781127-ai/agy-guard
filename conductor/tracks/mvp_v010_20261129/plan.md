@@ -53,13 +53,13 @@ Follows TDD workflow (`conductor/workflow.md`): write failing tests first, imple
 
 ## Phase 4: Content-Addressed Snapshot Store & Restore CLI
 
-- [ ] Task: Implement snapshot store (`src/snapshot/store.ts`)
-  - [ ] Write unit tests for `sha256` blob deduplication, `manifest.json` metadata, `existed: false` tracking, quota limits (5 MB file / 50 MB snapshot / 1 GB total / 7-day retention), excluded dirs (`.git`, `node_modules`, `dist`, `build`, `.venv`), and safe skip on quota overflow
-  - [ ] Implement `src/snapshot/store.ts` and wire pre-write / pre-delete snapshotting into `src/hook/main.ts` and `session-start` GC
-- [ ] Task: Implement CLI (`src/cli/main.ts`) for `check`, `snapshots`, `diff`, and `restore`
-  - [ ] Write integration tests for `snapshots`, `diff <id>`, `restore <id> [--file] [--dry-run] [--yes]`, verifying pre-restore safety snapshot creation
-  - [ ] Implement `src/cli/main.ts`
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Implement snapshot store (`src/snapshot/store.ts`)
+  - [x] Write unit tests for `sha256` blob deduplication, `manifest.json` metadata, `existed: false` tracking, quota limits (5 MB file / 50 MB snapshot / 1 GB total / 7-day retention), excluded dirs (`.git`, `node_modules`, `dist`, `build`, `.venv`), and safe skip on quota overflow
+  - [x] Implement `src/snapshot/store.ts` and wire pre-write / pre-delete snapshotting into `src/hook/main.ts` and `session-start` GC
+- [x] Task: Implement CLI (`src/cli/main.ts`) for `check`, `snapshots`, `diff`, and `restore`
+  - [x] Write integration tests for `snapshots`, `diff <id>`, `restore <id> [--file] [--dry-run] [--yes]`, verifying pre-restore safety snapshot creation
+  - [x] Implement `src/cli/main.ts`
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
 ---
 
