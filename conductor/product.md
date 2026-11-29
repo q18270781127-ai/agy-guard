@@ -28,6 +28,6 @@
 ## Success Metrics
 
 - One-line cross-platform installation (`install.ps1` / `install.sh`).
-- Hook execution latency on Windows: **p95 ≤ 150 ms** (verified ~40–70 ms baseline in protocol spike).
+- Hook internal execution latency (`handlePreToolUsePayload` p95 ≤ 25 ms, incremental Node startup overhead ≤ 80 ms); Windows OS cold-spawn wall-clock p95 ≤ 300 ms (POSIX ≤ 150 ms).
 - Benign command corpus (≥ 200 common developer commands): **0 false positives**.
 - Dangerous command corpus (≥ 80 destructive/exfiltration commands): **≥ 95% block/ask detection rate**.

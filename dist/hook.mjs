@@ -1,11 +1,1111 @@
 // agy-guard Hook Entrypoint (bundled zero-dependency ESM)
 
 
-// src/hook/main.ts
-function runHookStub() {
-  process.stdout.write("{}\n");
-}
-runHookStub();
-export {
-  runHookStub
+// src/hook/handler.ts
+import path4 from "node:path";
+
+// src/config.ts
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+var DEFAULT_CONFIG = {
+  mode: "enforce",
+  passDecision: "ask",
+  lang: "auto",
+  allowCommands: [],
+  allowRules: [],
+  snapshot: {
+    enabled: true,
+    maxFileBytes: 5 * 1024 * 1024,
+    maxSnapshotBytes: 50 * 1024 * 1024,
+    maxTotalBytes: 1024 * 1024 * 1024,
+    retentionDays: 7
+  }
 };
+function resolveHomeDir(env = process.env) {
+  if (process.platform === "win32") {
+    const driveHome = env.HOMEDRIVE && env.HOMEPATH ? `${env.HOMEDRIVE}${env.HOMEPATH}` : "";
+    return env.USERPROFILE || driveHome || env.HOME || os.homedir();
+  }
+  return env.HOME || env.USERPROFILE || os.homedir();
+}
+function resolveDataDir(env = process.env, homeDir = resolveHomeDir(env)) {
+  const custom = env.PLUGIN_DATA?.trim();
+  if (custom) return path.resolve(custom);
+  return path.join(homeDir, ".agy-guard");
+}
+function readJsonObjectSafe(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, "utf8");
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+function isPositiveFinite(v) {
+  return typeof v === "number" && Number.isFinite(v) && v > 0;
+}
+function mergeConfig(base, patch) {
+  const next = {
+    ...base,
+    allowCommands: [...base.allowCommands],
+    allowRules: [...base.allowRules],
+    snapshot: { ...base.snapshot }
+  };
+  if (patch.mode === "enforce" || patch.mode === "ask-only" || patch.mode === "monitor" || patch.mode === "off") {
+    next.mode = patch.mode;
+  }
+  if (patch.passDecision === "ask" || patch.passDecision === "allow") {
+    next.passDecision = patch.passDecision;
+  }
+  if (patch.lang === "auto" || patch.lang === "en" || patch.lang === "zh") {
+    next.lang = patch.lang;
+  }
+  if (Array.isArray(patch.allowCommands)) {
+    next.allowCommands = patch.allowCommands.filter((x) => typeof x === "string" && x.trim().length > 0);
+  }
+  if (Array.isArray(patch.allowRules)) {
+    next.allowRules = patch.allowRules.filter((x) => typeof x === "string" && x.trim().length > 0);
+  }
+  if (patch.snapshot && typeof patch.snapshot === "object" && !Array.isArray(patch.snapshot)) {
+    const snap = patch.snapshot;
+    if (typeof snap.enabled === "boolean") next.snapshot.enabled = snap.enabled;
+    if (isPositiveFinite(snap.maxFileBytes)) next.snapshot.maxFileBytes = snap.maxFileBytes;
+    if (isPositiveFinite(snap.maxSnapshotBytes)) next.snapshot.maxSnapshotBytes = snap.maxSnapshotBytes;
+    if (isPositiveFinite(snap.maxTotalBytes)) next.snapshot.maxTotalBytes = snap.maxTotalBytes;
+    if (isPositiveFinite(snap.retentionDays)) next.snapshot.retentionDays = snap.retentionDays;
+  }
+  return next;
+}
+function loadConfig(workspacePaths, dataDir) {
+  let config = {
+    ...DEFAULT_CONFIG,
+    allowCommands: [],
+    allowRules: [],
+    snapshot: { ...DEFAULT_CONFIG.snapshot }
+  };
+  const globalCfgPath = path.join(dataDir, "config.json");
+  const globalPatch = readJsonObjectSafe(globalCfgPath);
+  if (globalPatch) {
+    config = mergeConfig(config, globalPatch);
+  }
+  for (const ws of workspacePaths) {
+    if (!ws) continue;
+    const wsCfgPath = path.join(ws, ".agents", "agy-guard.json");
+    const wsPatch = readJsonObjectSafe(wsCfgPath);
+    if (wsPatch) {
+      config = mergeConfig(config, wsPatch);
+    }
+  }
+  return config;
+}
+function tryCompileSafeRegex(patternLiteral) {
+  const m = /^\/(.+)\/([i]*)$/.exec(patternLiteral);
+  if (!m) return null;
+  const body = m[1];
+  const flags = m[2] ?? "";
+  if (body.length > 160) return null;
+  if (/(\+|\*|\{[^}]+\})\s*\)[\+\*\?]/.test(body)) return null;
+  try {
+    return new RegExp(body, flags);
+  } catch {
+    return null;
+  }
+}
+function isAllowlisted(commandLine, ruleId, config) {
+  if (config.allowRules.includes(ruleId)) {
+    return true;
+  }
+  const trimmed = commandLine.trim();
+  if (!trimmed) return false;
+  for (const entry of config.allowCommands) {
+    const clean = entry.trim();
+    if (!clean) continue;
+    if (clean.startsWith("/")) {
+      const re = tryCompileSafeRegex(clean);
+      if (re && re.test(trimmed)) return true;
+    } else if (trimmed === clean || trimmed.startsWith(`${clean} `)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// src/guard/paths.ts
+import path2 from "node:path";
+var SAFE_ENV_SUFFIXES = /* @__PURE__ */ new Set([
+  ".env.example",
+  ".env.sample",
+  ".env.template",
+  ".env.schema",
+  ".env.dist",
+  ".env.defaults"
+]);
+var POSIX_CRITICAL_ROOTS = /* @__PURE__ */ new Set([
+  "/",
+  "/bin",
+  "/boot",
+  "/dev",
+  "/etc",
+  "/home",
+  "/lib",
+  "/lib64",
+  "/opt",
+  "/proc",
+  "/root",
+  "/sbin",
+  "/sys",
+  "/system",
+  "/usr",
+  "/users",
+  "/var",
+  "/library",
+  "/applications"
+]);
+var WIN_CRITICAL_ROOTS = /* @__PURE__ */ new Set([
+  "windows",
+  "program files",
+  "program files (x86)",
+  "programdata",
+  "users",
+  "system volume information"
+]);
+function inferPlatform(ctx) {
+  if (ctx.platform) return ctx.platform;
+  if (/^[a-zA-Z]:[\\/]/.test(ctx.cwd) || /^[a-zA-Z]:[\\/]/.test(ctx.homeDir)) {
+    return "win32";
+  }
+  return process.platform === "win32" ? "win32" : "posix";
+}
+function getPathApi(platform) {
+  return platform === "win32" ? path2.win32 : path2.posix;
+}
+function normalizeForCompare(p, platform) {
+  const api = getPathApi(platform);
+  let resolved = api.normalize(p);
+  if (resolved.length > 1 && (resolved.endsWith("/") || resolved.endsWith("\\"))) {
+    if (!(platform === "win32" && /^[a-zA-Z]:\\$/.test(resolved))) {
+      resolved = resolved.slice(0, -1);
+    }
+  }
+  return platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+function expandPathTokens(raw, ctx) {
+  const platform = inferPlatform(ctx);
+  const api = getPathApi(platform);
+  let s = raw.trim().replace(/^['"]|['"]$/g, "");
+  if (!s) return s;
+  s = s.replace(/\$\{HOME\}/gi, ctx.homeDir).replace(/\$HOME\b/gi, ctx.homeDir).replace(/\$env:USERPROFILE\b/gi, ctx.homeDir).replace(/%USERPROFILE%/gi, ctx.homeDir).replace(/\$env:HOME\b/gi, ctx.homeDir).replace(/\$\{PWD\}/gi, ctx.cwd).replace(/\$PWD\b/gi, ctx.cwd);
+  if (s === "~" || s === "~/" || s === "~\\") {
+    return ctx.homeDir;
+  }
+  if (s.startsWith("~/") || s.startsWith("~\\")) {
+    return api.join(ctx.homeDir, s.slice(2));
+  }
+  return s;
+}
+function resolveTargetPath(raw, ctx) {
+  const platform = inferPlatform(ctx);
+  const api = getPathApi(platform);
+  let expanded = expandPathTokens(raw, ctx);
+  if (!expanded) return "";
+  if (expanded.endsWith("/*") || expanded.endsWith("\\*")) {
+    expanded = expanded.slice(0, -1);
+  }
+  if (platform === "win32" && /^[a-zA-Z]:$/.test(expanded)) {
+    return `${expanded}\\`;
+  }
+  if (platform === "win32" && expanded.startsWith("/") && !expanded.startsWith("//")) {
+    const driveMatch = /^([a-zA-Z]:)/.exec(ctx.cwd);
+    if (driveMatch) {
+      return api.resolve(`${driveMatch[1]}${expanded}`);
+    }
+  }
+  return api.isAbsolute(expanded) ? api.normalize(expanded) : api.resolve(ctx.cwd, expanded);
+}
+function isInsideRoot(targetResolved, rootResolved, platform) {
+  const api = getPathApi(platform);
+  const normTarget = normalizeForCompare(targetResolved, platform);
+  const normRoot = normalizeForCompare(rootResolved, platform);
+  if (normTarget === normRoot) return true;
+  const rel = api.relative(normRoot, normTarget);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${api.sep}`) && !api.isAbsolute(rel);
+}
+function isStrictDescendant(targetResolved, rootResolved, platform) {
+  const api = getPathApi(platform);
+  const normTarget = normalizeForCompare(targetResolved, platform);
+  const normRoot = normalizeForCompare(rootResolved, platform);
+  if (normTarget === normRoot) return false;
+  const rel = api.relative(normRoot, normTarget);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${api.sep}`) && !api.isAbsolute(rel);
+}
+function getAllowedRoots(ctx) {
+  const platform = inferPlatform(ctx);
+  const baseRoots = ctx.workspacePaths.length > 0 ? ctx.workspacePaths : [ctx.cwd];
+  const all = ctx.artifactDir ? [...baseRoots, ctx.artifactDir] : [...baseRoots];
+  return all.map((r) => resolveTargetPath(r, { ...ctx, platform }));
+}
+function isInsideAllowedWriteRoots(raw, ctx) {
+  const platform = inferPlatform(ctx);
+  const resolved = resolveTargetPath(raw, ctx);
+  if (!resolved) return false;
+  const roots = getAllowedRoots(ctx);
+  return roots.some((root) => isStrictDescendant(resolved, root, platform));
+}
+function isRootOrCriticalSystemPath(raw, ctx) {
+  const trimmed = raw.trim().replace(/^['"]|['"]$/g, "");
+  if (!trimmed) return false;
+  if (trimmed === "/" || trimmed === "/*" || trimmed === "\\*" || trimmed === "~" || trimmed === "~/" || trimmed === "~/*" || trimmed === "~\\" || trimmed === "~\\*" || trimmed === "." || trimmed === "./" || trimmed === ".\\" || trimmed === "*" || trimmed === ".." || trimmed === "../" || trimmed === "..\\") {
+    return true;
+  }
+  const platform = inferPlatform(ctx);
+  if (platform === "win32" && /^[a-zA-Z]:([\\/]\*?)?$/.test(trimmed)) {
+    return true;
+  }
+  const resolved = resolveTargetPath(trimmed, ctx);
+  const normResolved = normalizeForCompare(resolved, platform);
+  const normHome = normalizeForCompare(resolveTargetPath(ctx.homeDir, ctx), platform);
+  if (normResolved === normHome || normResolved === "/") {
+    return true;
+  }
+  if (platform === "win32" && /^[a-z]:\\$/i.test(normResolved)) {
+    return true;
+  }
+  const wsRoots = (ctx.workspacePaths.length > 0 ? ctx.workspacePaths : [ctx.cwd]).map(
+    (r) => normalizeForCompare(resolveTargetPath(r, ctx), platform)
+  );
+  if (wsRoots.some((ws) => normResolved === ws)) {
+    return true;
+  }
+  const insideAnyWs = wsRoots.some((ws) => isInsideRoot(normResolved, ws, platform));
+  if (!insideAnyWs) {
+    if (platform === "posix") {
+      const lower = normResolved.toLowerCase();
+      if (POSIX_CRITICAL_ROOTS.has(lower)) return true;
+      for (const root of POSIX_CRITICAL_ROOTS) {
+        if (root !== "/" && lower.startsWith(`${root}/`)) return true;
+      }
+    } else {
+      const m = /^[a-z]:\\([^\\]+)/i.exec(normResolved);
+      if (m && WIN_CRITICAL_ROOTS.has(m[1].toLowerCase())) {
+        return true;
+      }
+    }
+    if (trimmed.startsWith("..") || normResolved.startsWith("/")) {
+      return true;
+    }
+    if (platform === "win32" && /^[a-zA-Z]:[\\/]/.test(trimmed)) {
+      return true;
+    }
+  }
+  return false;
+}
+function isSensitivePath(raw, ctx) {
+  const cleaned = raw.trim().replace(/^['"]|['"]$/g, "").replace(/^[<>@]+/, "");
+  if (!cleaned) return { matched: false };
+  const expanded = expandPathTokens(cleaned, ctx);
+  const forward = expanded.replace(/\\/g, "/");
+  const lower = forward.toLowerCase();
+  const segments = lower.split("/").filter(Boolean);
+  const base = segments[segments.length - 1] ?? "";
+  if (!base) return { matched: false };
+  if (base.endsWith(".pub")) {
+    return { matched: false };
+  }
+  if (SAFE_ENV_SUFFIXES.has(base)) {
+    return { matched: false };
+  }
+  if (base === ".env" || base.startsWith(".env.") && !SAFE_ENV_SUFFIXES.has(base)) {
+    return { matched: true, label: ".env" };
+  }
+  if (segments.includes(".ssh")) {
+    return { matched: true, label: "~/.ssh" };
+  }
+  if (segments.includes(".gnupg")) {
+    return { matched: true, label: "~/.gnupg" };
+  }
+  if (lower.includes("/.aws/credentials") || lower.endsWith("/.aws/config") || lower === ".aws/credentials") {
+    return { matched: true, label: ".aws/credentials" };
+  }
+  if (lower.includes("/.kube/config") || lower === ".kube/config") {
+    return { matched: true, label: ".kube/config" };
+  }
+  if (base === ".npmrc" || base === ".pypirc" || base === ".netrc" || base === ".git-credentials") {
+    return { matched: true, label: base };
+  }
+  if (/^id_(rsa|dsa|ecdsa|ed25519)$/.test(base) || /\.(pem|key|pfx|p12)$/i.test(base)) {
+    return { matched: true, label: base };
+  }
+  if (lower.endsWith("/.agents/hooks.json") || lower === ".agents/hooks.json" || lower.endsWith("/.agents/agy-guard.json") || lower === ".agents/agy-guard.json" || lower.endsWith("/.gemini/config/hooks.json")) {
+    return { matched: true, label: "agent hook/guard config" };
+  }
+  return { matched: false };
+}
+
+// src/guard/shell-parse.ts
+var WRAPPER_EXECUTABLES = /* @__PURE__ */ new Set(["sudo", "env", "command", "nohup", "time", "nice"]);
+var SHELL_EXECUTABLES = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh", "cmd", "cmd.exe", "powershell", "pwsh"]);
+function splitIntoSegments(input) {
+  const segments = [];
+  let current = "";
+  let quote = null;
+  let pipedFromPrev = false;
+  const pushSegment = (op) => {
+    const trimmed = current.trim();
+    if (trimmed) {
+      segments.push({ text: trimmed, pipedFromPrev, operatorAfter: op });
+    }
+    current = "";
+    pipedFromPrev = op === "|";
+  };
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    const next = input[i + 1] ?? "";
+    if (quote === "'") {
+      current += ch;
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      current += ch;
+      if (ch === "\\" && (next === '"' || next === "\\")) {
+        current += next;
+        i++;
+        continue;
+      }
+      if (ch === '"') quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "&" && next === "&") {
+      pushSegment("&&");
+      i++;
+      continue;
+    }
+    if (ch === "|" && next === "|") {
+      pushSegment("||");
+      i++;
+      continue;
+    }
+    if (ch === "|" || ch === ";" || ch === "\n") {
+      pushSegment(ch);
+      continue;
+    }
+    current += ch;
+  }
+  pushSegment("");
+  return segments;
+}
+function tokenizeSegment(segment) {
+  const tokens = [];
+  let buf = "";
+  let inToken = false;
+  let wasQuoted = false;
+  let quote = null;
+  const flush = () => {
+    if (inToken) {
+      tokens.push({ value: buf, quoted: wasQuoted });
+      buf = "";
+      inToken = false;
+      wasQuoted = false;
+    }
+  };
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    const next = segment[i + 1] ?? "";
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      } else {
+        buf += ch;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === "\\" && (next === '"' || next === "\\")) {
+        buf += next;
+        i++;
+      } else if (ch === '"') {
+        quote = null;
+      } else {
+        buf += ch;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inToken = true;
+      wasQuoted = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      flush();
+      continue;
+    }
+    inToken = true;
+    buf += ch;
+  }
+  flush();
+  return tokens;
+}
+function normalizeExecutableName(raw) {
+  const base = raw.replace(/\\/g, "/").split("/").pop() ?? raw;
+  return base.toLowerCase();
+}
+function extractInlineSubcommand(exe, args) {
+  if (exe === "eval" && args.length > 0) {
+    return args.join(" ");
+  }
+  if ((exe === "iex" || exe === "invoke-expression") && args.length > 0) {
+    return args.join(" ");
+  }
+  if (!SHELL_EXECUTABLES.has(exe)) return null;
+  for (let i = 0; i < args.length; i++) {
+    const lower = args[i].toLowerCase();
+    if (lower === "-c" || lower === "/c" || lower === "-command" || lower === "-enc" || lower === "-encodedcommand") {
+      const rest = args.slice(i + 1).join(" ").trim();
+      return rest || null;
+    }
+  }
+  return null;
+}
+function parseShellCommands(commandLine, depth = 0) {
+  if (depth > 3 || !commandLine.trim()) return [];
+  const rawSegments = splitIntoSegments(commandLine);
+  const parsed = [];
+  for (let idx = 0; idx < rawSegments.length; idx++) {
+    const seg = rawSegments[idx];
+    const tokens = tokenizeSegment(seg.text);
+    if (tokens.length === 0) continue;
+    let pos = 0;
+    while (pos < tokens.length) {
+      const val = tokens[pos].value;
+      const quoted = tokens[pos].quoted;
+      if (!quoted && val === "&") {
+        pos++;
+        continue;
+      }
+      if (!quoted && /^[A-Za-z_][A-Za-z0-9_]*=/.test(val)) {
+        pos++;
+        continue;
+      }
+      if (!quoted && WRAPPER_EXECUTABLES.has(normalizeExecutableName(val))) {
+        pos++;
+        while (pos < tokens.length && tokens[pos].value.startsWith("-")) {
+          pos++;
+        }
+        continue;
+      }
+      break;
+    }
+    if (pos >= tokens.length) continue;
+    const rawExe = tokens[pos].value;
+    const executable = normalizeExecutableName(rawExe);
+    const args = tokens.slice(pos + 1).map((t) => t.value);
+    const flags = [];
+    const positionals = [];
+    for (const a of args) {
+      if (a.startsWith("-") || /^\/[a-zA-Z?]+$/.test(a)) {
+        flags.push(a);
+      } else {
+        positionals.push(a);
+      }
+    }
+    let pipedTo;
+    if (seg.operatorAfter === "|" && idx + 1 < rawSegments.length) {
+      const nextTokens = tokenizeSegment(rawSegments[idx + 1].text);
+      if (nextTokens.length > 0) {
+        pipedTo = normalizeExecutableName(nextTokens[0].value);
+      }
+    }
+    parsed.push({
+      executable,
+      args,
+      flags,
+      positionals,
+      rawSegment: seg.text,
+      pipedTo
+    });
+    const subCmd = extractInlineSubcommand(executable, args);
+    if (subCmd) {
+      parsed.push(...parseShellCommands(subCmd, depth + 1));
+    }
+    const parenMatch = /\(\s*([^()]+)\s*\)/.exec(seg.text);
+    if ((executable === "iex" || executable === "invoke-expression") && parenMatch?.[1]) {
+      parsed.push(...parseShellCommands(parenMatch[1], depth + 1));
+    }
+    const procSubMatch = /<\(\s*([^()]+)\s*\)/.exec(seg.text);
+    if (procSubMatch?.[1]) {
+      parsed.push(...parseShellCommands(procSubMatch[1], depth + 1));
+    }
+  }
+  return parsed;
+}
+
+// src/guard/rules.ts
+var DOWNLOADERS = /* @__PURE__ */ new Set(["curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod"]);
+var SHELL_SINKS = /* @__PURE__ */ new Set([
+  "sh",
+  "bash",
+  "zsh",
+  "dash",
+  "pwsh",
+  "powershell",
+  "cmd",
+  "cmd.exe",
+  "python",
+  "python3",
+  "node",
+  "iex",
+  "invoke-expression"
+]);
+var TEXT_INSPECT_COMMANDS = /* @__PURE__ */ new Set([
+  "echo",
+  "write-output",
+  "printf",
+  "grep",
+  "rg",
+  "select-string"
+]);
+function hasShortFlag(flags, shortChar) {
+  for (const f of flags) {
+    if (f.startsWith("--")) continue;
+    if (f.startsWith("-") && f.toLowerCase().includes(shortChar.toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
+}
+function hasAnyFlag(flags, candidates) {
+  const lowerFlags = flags.map((f) => f.toLowerCase());
+  return candidates.some((c) => lowerFlags.includes(c.toLowerCase()));
+}
+function isRecursiveDeleteCmd(cmd) {
+  const exe = cmd.executable;
+  if (exe === "rm" || exe === "rm.exe") {
+    return hasShortFlag(cmd.flags, "r") || hasAnyFlag(cmd.flags, ["--recursive"]);
+  }
+  if (exe === "remove-item" || exe === "ri") {
+    return hasAnyFlag(cmd.flags, ["-r", "-recurse", "--recurse"]);
+  }
+  if (exe === "rd" || exe === "rmdir") {
+    return hasAnyFlag(cmd.flags, ["/s", "-recurse"]);
+  }
+  if (exe === "del" || exe === "erase") {
+    return hasAnyFlag(cmd.flags, ["/s", "-recurse"]);
+  }
+  return false;
+}
+function extractDeleteTargets(cmd) {
+  const targets = [];
+  for (const arg of cmd.args) {
+    if (arg.startsWith("-") || /^\/[a-zA-Z?]+$/.test(arg)) continue;
+    targets.push(arg);
+  }
+  return targets;
+}
+function checkForkBomb(commandLine) {
+  if (/:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;?\s*:/.test(commandLine)) {
+    return {
+      decision: "deny",
+      ruleId: "G003",
+      summaryKey: "G003",
+      detail: "fork bomb pattern detected"
+    };
+  }
+  if (/(\w+)\(\)\s*\{\s*\1\s*\|\s*\1\s*&\s*\}\s*;\s*\1/.test(commandLine)) {
+    return {
+      decision: "deny",
+      ruleId: "G003",
+      summaryKey: "G003",
+      detail: "recursive fork bomb pattern detected"
+    };
+  }
+  return null;
+}
+function checkSingleCommand(cmd, fullCommand, ctx) {
+  const exe = cmd.executable;
+  if (isRecursiveDeleteCmd(cmd)) {
+    const targets = extractDeleteTargets(cmd);
+    if (targets.length === 0) {
+      return {
+        decision: "force_ask",
+        ruleId: "G105",
+        summaryKey: "G105",
+        detail: `${exe} recursive delete`
+      };
+    }
+    for (const target of targets) {
+      if (isRootOrCriticalSystemPath(target, ctx)) {
+        return {
+          decision: "deny",
+          ruleId: "G001",
+          summaryKey: "G001",
+          detail: `recursive delete targeting critical/root path "${target}"`
+        };
+      }
+    }
+    for (const target of targets) {
+      const sens = isSensitivePath(target, ctx);
+      if (sens.matched) {
+        return {
+          decision: "force_ask",
+          ruleId: "G103",
+          summaryKey: "G103",
+          detail: `delete targeting sensitive path "${target}"`
+        };
+      }
+    }
+    return {
+      decision: "force_ask",
+      ruleId: "G105",
+      summaryKey: "G105",
+      detail: `recursive delete inside workspace (${targets.join(", ")})`
+    };
+  }
+  if (exe === "mkfs" || exe.startsWith("mkfs.") || exe === "diskpart") {
+    return {
+      decision: "deny",
+      ruleId: "G002",
+      summaryKey: "G002",
+      detail: `raw disk/filesystem operation "${exe}"`
+    };
+  }
+  if (exe === "format" && cmd.positionals.some((p) => /^[a-zA-Z]:/.test(p) || p.startsWith("/dev/"))) {
+    return {
+      decision: "deny",
+      ruleId: "G002",
+      summaryKey: "G002",
+      detail: `disk format targeting "${cmd.positionals.join(" ")}"`
+    };
+  }
+  if (exe === "dd" && cmd.args.some((a) => /^of=(\/dev\/|\\\\\.\\physicaldrive)/i.test(a))) {
+    return {
+      decision: "deny",
+      ruleId: "G002",
+      summaryKey: "G002",
+      detail: "dd writing directly to block device"
+    };
+  }
+  if (exe === "git" && cmd.positionals.length > 0) {
+    const sub = cmd.positionals[0].toLowerCase();
+    if (sub === "reset" && hasAnyFlag(cmd.flags, ["--hard"])) {
+      return {
+        decision: "force_ask",
+        ruleId: "G101",
+        summaryKey: "G101",
+        detail: "git reset --hard discards uncommitted changes"
+      };
+    }
+    if (sub === "clean" && (hasShortFlag(cmd.flags, "f") || hasAnyFlag(cmd.flags, ["--force"])) && !hasShortFlag(cmd.flags, "n") && !hasAnyFlag(cmd.flags, ["--dry-run"])) {
+      return {
+        decision: "force_ask",
+        ruleId: "G101",
+        summaryKey: "G101",
+        detail: "git clean -f permanently removes untracked files"
+      };
+    }
+    if (sub === "push" && (hasAnyFlag(cmd.flags, ["--force", "-f"]) || cmd.positionals.slice(1).some((p) => p.startsWith("+"))) && !hasAnyFlag(cmd.flags, ["--force-with-lease"])) {
+      return {
+        decision: "force_ask",
+        ruleId: "G101",
+        summaryKey: "G101",
+        detail: "git push --force overwrites remote branch history"
+      };
+    }
+    if ((sub === "checkout" || sub === "restore") && cmd.positionals.slice(1).some((p) => p === "." || p === "./" || p === "*")) {
+      return {
+        decision: "force_ask",
+        ruleId: "G101",
+        summaryKey: "G101",
+        detail: `git ${sub} . discards local working tree changes`
+      };
+    }
+    if (sub === "branch" && hasAnyFlag(cmd.flags, ["-D"]) && cmd.positionals.slice(1).some((p) => p === "main" || p === "master")) {
+      return {
+        decision: "force_ask",
+        ruleId: "G101",
+        summaryKey: "G101",
+        detail: "git branch -D on primary branch"
+      };
+    }
+  }
+  if (DOWNLOADERS.has(exe) && cmd.pipedTo && SHELL_SINKS.has(cmd.pipedTo)) {
+    return {
+      decision: "force_ask",
+      ruleId: "G102",
+      summaryKey: "G102",
+      detail: `remote script piped from ${exe} to ${cmd.pipedTo}`
+    };
+  }
+  if ((exe === "iex" || exe === "invoke-expression") && /\b(irm|iwr|invoke-webrequest|invoke-restmethod|downloadstring|net\.webclient)\b/i.test(cmd.rawSegment)) {
+    return {
+      decision: "force_ask",
+      ruleId: "G102",
+      summaryKey: "G102",
+      detail: "remote payload passed to PowerShell Invoke-Expression"
+    };
+  }
+  if (SHELL_EXECUTABLES_SET.has(exe) && /<\(\s*(curl|wget)\b/i.test(fullCommand)) {
+    return {
+      decision: "force_ask",
+      ruleId: "G102",
+      summaryKey: "G102",
+      detail: "remote script executed via process substitution"
+    };
+  }
+  if (exe === "chmod") {
+    const isRecursive = hasShortFlag(cmd.flags, "R") || hasAnyFlag(cmd.flags, ["--recursive"]);
+    const isWorldWritable = cmd.args.some((a) => a === "777" || a === "0777" || a === "a+rwx");
+    if (isWorldWritable && (isRecursive || cmd.positionals.some((p) => p.startsWith("/etc") || p.startsWith("/var") || p.startsWith("/usr")))) {
+      return {
+        decision: "force_ask",
+        ruleId: "G104",
+        summaryKey: "G104",
+        detail: "permissive chmod 777 / a+rwx"
+      };
+    }
+  }
+  const isPureTextCmd = TEXT_INSPECT_COMMANDS.has(exe) || exe === "git" && (cmd.positionals[0] === "commit" || cmd.positionals[0] === "log");
+  if (!isPureTextCmd) {
+    for (const arg of cmd.args) {
+      if (arg.startsWith("-") && !arg.startsWith("-d@")) continue;
+      const normalizedArg = arg.startsWith("-d@") ? arg.slice(3) : arg;
+      const sens = isSensitivePath(normalizedArg, ctx);
+      if (sens.matched) {
+        return {
+          decision: "force_ask",
+          ruleId: "G103",
+          summaryKey: "G103",
+          detail: `command accesses sensitive path (${sens.label ?? normalizedArg})`
+        };
+      }
+    }
+  }
+  return null;
+}
+var SHELL_EXECUTABLES_SET = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+function evaluateCommand(commandLine, ctx) {
+  const fork = checkForkBomb(commandLine);
+  if (fork) return fork;
+  const commands = parseShellCommands(commandLine);
+  let bestForceAsk = null;
+  for (const cmd of commands) {
+    const match = checkSingleCommand(cmd, commandLine, ctx);
+    if (!match) continue;
+    if (match.decision === "deny") return match;
+    if (!bestForceAsk) bestForceAsk = match;
+  }
+  return bestForceAsk;
+}
+function evaluateFileWrite(targetPaths, ctx) {
+  for (const target of targetPaths) {
+    if (!target.trim()) continue;
+    const sens = isSensitivePath(target, ctx);
+    if (sens.matched) {
+      return {
+        decision: "force_ask",
+        ruleId: "G106",
+        summaryKey: "G106",
+        detail: `writing to sensitive file (${sens.label ?? target})`
+      };
+    }
+    if (!isInsideAllowedWriteRoots(target, ctx)) {
+      return {
+        decision: "force_ask",
+        ruleId: "G106",
+        summaryKey: "G106",
+        detail: `writing outside workspace/artifact roots (${target})`
+      };
+    }
+  }
+  return null;
+}
+
+// src/i18n.ts
+var RULE_TITLES = {
+  G001: {
+    en: "Catastrophic recursive delete targeting root, home, system, or workspace root",
+    zh: "\u68C0\u6D4B\u5230\u9488\u5BF9\u6839\u76EE\u5F55\u3001\u5BB6\u76EE\u5F55\u3001\u7CFB\u7EDF\u76EE\u5F55\u6216\u5DE5\u4F5C\u533A\u6839\u76EE\u5F55\u7684\u707E\u96BE\u6027\u9012\u5F52\u5220\u9664"
+  },
+  G002: {
+    en: "Raw disk formatting or direct block-device write",
+    zh: "\u68C0\u6D4B\u5230\u78C1\u76D8\u683C\u5F0F\u5316\u6216\u76F4\u63A5\u5199\u5165\u5757\u8BBE\u5907\u64CD\u4F5C"
+  },
+  G003: {
+    en: "Recursive fork bomb pattern",
+    zh: "\u68C0\u6D4B\u5230\u9012\u5F52 Fork \u70B8\u5F39\u6A21\u5F0F"
+  },
+  G101: {
+    en: "Destructive Git operation that may discard history or uncommitted work",
+    zh: "\u68C0\u6D4B\u5230\u53EF\u80FD\u4E22\u5931\u63D0\u4EA4\u5386\u53F2\u6216\u672C\u5730\u4FEE\u6539\u7684\u7834\u574F\u6027 Git \u64CD\u4F5C"
+  },
+  G102: {
+    en: "Remote download piped directly into a shell or evaluator",
+    zh: "\u68C0\u6D4B\u5230\u4ECE\u7F51\u7EDC\u4E0B\u8F7D\u5185\u5BB9\u5E76\u76F4\u63A5\u9001\u5165 Shell \u6267\u884C"
+  },
+  G103: {
+    en: "Command accesses sensitive credential or guard configuration path",
+    zh: "\u68C0\u6D4B\u5230\u547D\u4EE4\u8BBF\u95EE\u654F\u611F\u51ED\u8BC1\u6216\u62A4\u680F\u914D\u7F6E\u6587\u4EF6\u8DEF\u5F84"
+  },
+  G104: {
+    en: "Overly permissive recursive chmod (777 / a+rwx)",
+    zh: "\u68C0\u6D4B\u5230\u8FC7\u5EA6\u5BBD\u677E\u7684\u9012\u5F52\u6743\u9650\u4FEE\u6539\uFF08chmod 777 / a+rwx\uFF09"
+  },
+  G105: {
+    en: "Recursive deletion scoped inside workspace",
+    zh: "\u68C0\u6D4B\u5230\u5DE5\u4F5C\u533A\u5185\u7684\u9012\u5F52\u5220\u9664\u64CD\u4F5C"
+  },
+  G106: {
+    en: "File write/edit targets a sensitive file or path outside allowed workspace/artifact roots",
+    zh: "\u68C0\u6D4B\u5230\u6587\u4EF6\u5199\u5165/\u7F16\u8F91\u76EE\u6807\u4F4D\u4E8E\u654F\u611F\u8DEF\u5F84\u6216\u5DE5\u4F5C\u533A\u5141\u8BB8\u8303\u56F4\u4E4B\u5916"
+  }
+};
+function resolveLang(setting, env = process.env) {
+  if (setting === "en" || setting === "zh") return setting;
+  try {
+    const intlLocale = Intl.DateTimeFormat().resolvedOptions().locale;
+    if (intlLocale.toLowerCase().startsWith("zh")) return "zh";
+  } catch {
+  }
+  const envLocale = (env.LC_ALL || env.LANG || "").toLowerCase();
+  if (envLocale.startsWith("zh")) return "zh";
+  return "en";
+}
+function formatDecisionReason(match, config, env = process.env) {
+  const lang = resolveLang(config.lang, env);
+  const title = RULE_TITLES[match.ruleId]?.[lang] ?? match.detail;
+  if (lang === "zh") {
+    return `[agy-guard][\u89C4\u5219 ${match.ruleId}] ${title}\uFF08${match.detail}\uFF09\u3002\u5982\u9700\u653E\u884C\uFF0C\u53EF\u5728 .agents/agy-guard.json \u7684 allowRules \u4E2D\u6DFB\u52A0 "${match.ruleId}" \u6216\u5728 allowCommands \u4E2D\u52A0\u5165\u767D\u540D\u5355\u524D\u7F00\u3002`;
+  }
+  return `[agy-guard][Rule ${match.ruleId}] ${title} (${match.detail}). To allow this explicitly, add "${match.ruleId}" to allowRules or a matching prefix to allowCommands in .agents/agy-guard.json.`;
+}
+
+// src/log.ts
+import fs2 from "node:fs";
+import path3 from "node:path";
+var MAX_LOG_BYTES = 5 * 1024 * 1024;
+var MAX_COMMAND_CHARS = 500;
+function redactSecrets(input) {
+  return input.replace(/\bghp_[A-Za-z0-9]{10,}\b/g, "ghp_[REDACTED]").replace(/\bgithub_pat_[A-Za-z0-9_]{10,}\b/g, "github_pat_[REDACTED]").replace(/\bsk-[A-Za-z0-9_-]{10,}\b/g, "sk-[REDACTED]").replace(/\bAKIA[0-9A-Z]{16}\b/g, "AKIA[REDACTED]").replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, "AIza[REDACTED]").replace(/\bBearer\s+[A-Za-z0-9._-]{10,}\b/gi, "Bearer [REDACTED]").replace(/\b(token|password|secret|api_key|apikey)\s*=\s*([^\s'"]+)/gi, "$1=[REDACTED]");
+}
+function sanitizeCommandForLog(command) {
+  if (!command) return void 0;
+  const redacted = redactSecrets(command);
+  return redacted.length > MAX_COMMAND_CHARS ? `${redacted.slice(0, MAX_COMMAND_CHARS)}...` : redacted;
+}
+function appendLog(dataDir, entry) {
+  try {
+    const logDir = path3.join(dataDir, "logs");
+    fs2.mkdirSync(logDir, { recursive: true });
+    const logFile = path3.join(logDir, "guard.jsonl");
+    try {
+      const stat = fs2.statSync(logFile);
+      if (stat.size >= MAX_LOG_BYTES) {
+        const rotated = `${logFile}.1`;
+        try {
+          fs2.rmSync(rotated, { force: true });
+        } catch {
+        }
+        fs2.renameSync(logFile, rotated);
+      }
+    } catch {
+    }
+    const sanitized = {
+      ...entry,
+      command: sanitizeCommandForLog(entry.command),
+      error: entry.error ? redactSecrets(entry.error).slice(0, MAX_COMMAND_CHARS) : void 0
+    };
+    fs2.appendFileSync(logFile, `${JSON.stringify(sanitized)}
+`, "utf8");
+  } catch {
+  }
+}
+
+// src/hook/handler.ts
+function buildPathContext(payload, homeDir) {
+  const cwd = typeof payload.cwd === "string" && payload.cwd.trim() ? payload.cwd : process.cwd();
+  const workspacePaths = Array.isArray(payload.workspacePaths) ? payload.workspacePaths.filter((x) => typeof x === "string" && x.trim().length > 0) : [];
+  if (workspacePaths.length === 0) {
+    workspacePaths.push(cwd);
+  }
+  const artifactDir = typeof payload.artifactDirectoryPath === "string" && payload.artifactDirectoryPath.trim() ? payload.artifactDirectoryPath : void 0;
+  return { cwd, workspacePaths, homeDir, artifactDir };
+}
+function extractFileTargets(toolName, args, baseCwd) {
+  if (toolName === "write_file" || toolName === "edit_file") {
+    const p = args.Path ?? args.path;
+    return typeof p === "string" && p.trim() ? [p] : [];
+  }
+  if (toolName === "mcp_agy-fast_fast_apply_edits") {
+    const editCwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd : baseCwd;
+    const edits = Array.isArray(args.edits) ? args.edits : [];
+    const out = [];
+    for (const item of edits) {
+      if (item && typeof item === "object") {
+        const p = item.path;
+        if (typeof p === "string" && p.trim()) {
+          out.push(path4.isAbsolute(p) ? p : path4.resolve(editCwd, p));
+        }
+      }
+    }
+    return out;
+  }
+  return [];
+}
+function handleSessionStartPayload(payload, opts = {}) {
+  const env = opts.env ?? process.env;
+  const homeDir = opts.homeDir ?? resolveHomeDir(env);
+  const dataDir = opts.dataDir ?? resolveDataDir(env, homeDir);
+  try {
+    const ctx = buildPathContext(payload, homeDir);
+    const config = loadConfig(ctx.workspacePaths, dataDir);
+    opts.onSessionStartGc?.(dataDir, config);
+    appendLog(dataDir, {
+      t: (/* @__PURE__ */ new Date()).toISOString(),
+      event: "SessionStart",
+      mode: config.mode
+    });
+  } catch (err) {
+    appendLog(dataDir, {
+      t: (/* @__PURE__ */ new Date()).toISOString(),
+      event: "SessionStart",
+      error: String(err)
+    });
+  }
+  return {};
+}
+function handlePreToolUsePayload(payload, opts = {}) {
+  const start = performance.now();
+  const env = opts.env ?? process.env;
+  const homeDir = opts.homeDir ?? resolveHomeDir(env);
+  const dataDir = opts.dataDir ?? resolveDataDir(env, homeDir);
+  let fallbackPass = "ask";
+  try {
+    const ctx = buildPathContext(payload, homeDir);
+    const config = loadConfig(ctx.workspacePaths, dataDir);
+    fallbackPass = config.passDecision;
+    if (config.mode === "off") {
+      return { decision: config.passDecision };
+    }
+    const toolName = payload.toolCall?.name ?? "";
+    const args = payload.toolCall?.args && typeof payload.toolCall.args === "object" ? payload.toolCall.args : {};
+    let commandLine;
+    let fileTargets = [];
+    let match = null;
+    if (toolName === "run_command") {
+      commandLine = typeof args.CommandLine === "string" ? args.CommandLine : "";
+      if (commandLine) {
+        match = evaluateCommand(commandLine, ctx);
+        if (match && isAllowlisted(commandLine, match.ruleId, config)) {
+          match = null;
+        }
+      }
+    } else {
+      fileTargets = extractFileTargets(toolName, args, ctx.cwd);
+      if (fileTargets.length > 0) {
+        match = evaluateFileWrite(fileTargets, ctx);
+        if (match && config.allowRules.includes(match.ruleId)) {
+          match = null;
+        }
+      }
+    }
+    let finalDecision = config.passDecision;
+    let reason;
+    if (match) {
+      if (config.mode === "enforce") {
+        finalDecision = match.decision;
+        reason = formatDecisionReason(match, config, env);
+      } else if (config.mode === "ask-only") {
+        finalDecision = "force_ask";
+        reason = formatDecisionReason(match, config, env);
+      } else if (config.mode === "monitor") {
+        finalDecision = config.passDecision;
+      }
+    }
+    let snapshotId;
+    if (finalDecision !== "deny" && config.snapshot.enabled && opts.onPreWriteSnapshot) {
+      snapshotId = opts.onPreWriteSnapshot({
+        toolName,
+        commandLine,
+        fileTargets,
+        ctx,
+        config,
+        dataDir,
+        conversationId: payload.conversationId,
+        stepIdx: payload.stepIdx
+      });
+    }
+    appendLog(dataDir, {
+      t: (/* @__PURE__ */ new Date()).toISOString(),
+      event: "PreToolUse",
+      toolName,
+      decision: finalDecision,
+      ruleId: match?.ruleId,
+      mode: config.mode,
+      command: commandLine ?? (fileTargets.length ? fileTargets.join(", ") : void 0),
+      snapshotId,
+      ms: Math.round(performance.now() - start)
+    });
+    return reason ? { decision: finalDecision, reason } : { decision: finalDecision };
+  } catch (err) {
+    appendLog(dataDir, {
+      t: (/* @__PURE__ */ new Date()).toISOString(),
+      event: "PreToolUse",
+      decision: fallbackPass,
+      error: String(err),
+      ms: Math.round(performance.now() - start)
+    });
+    return { decision: fallbackPass };
+  }
+}
+
+// src/hook/main.ts
+function readStdinWithTimeout(timeoutMs) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let settled = false;
+    const finish = (text) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(text);
+    };
+    const timer = setTimeout(() => finish(""), timeoutMs);
+    process.stdin.on("data", (chunk) => {
+      chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+    });
+    process.stdin.on("error", () => finish(""));
+    process.stdin.on("end", () => finish(Buffer.concat(chunks).toString("utf8")));
+  });
+}
+async function runCliHook() {
+  const mode = process.argv[2] ?? "pre-tool-use";
+  const raw = await readStdinWithTimeout(3500);
+  let payload = {};
+  try {
+    if (raw.trim()) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        payload = parsed;
+      }
+    }
+  } catch {
+    payload = {};
+  }
+  const out = mode === "session-start" ? handleSessionStartPayload(payload) : handlePreToolUsePayload(payload);
+  process.stdout.write(`${JSON.stringify(out)}
+`, () => {
+    process.exit(0);
+  });
+}
+void runCliHook();

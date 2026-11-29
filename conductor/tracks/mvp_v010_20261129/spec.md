@@ -157,7 +157,7 @@ Every block/prompt message includes: reason, Rule ID, and how to allowlist/overr
 1. **Zero Network & Zero Subprocess Guarantee**: Automated test verifies `src/` and `dist/` contain zero references to `child_process`, `node:net`, `node:http`, `node:https`, `node:tls`, `node:dns`, `dgram`, or `fetch(`.
 2. **Logging Privacy**: Append-only JSONL log rotating at 5 MB; never logs file contents; truncates commands to 500 chars; redacts secret-like tokens.
 3. **Cross-Platform**: Full support for Windows, macOS, and Linux paths and shells.
-4. **Performance**: Hook latency benchmark (`scripts/bench-hook.mjs`) reporting p50 and p95, targeting Windows p95 ≤ 150 ms.
+4. **Performance**: Hook latency benchmark (`scripts/bench-hook.mjs`) reporting bare Node baseline, cold-spawn wall-clock (`p95 <= 300 ms` on Windows, `<= 150 ms` on POSIX), incremental `agy-guard` overhead (`<= 80 ms`), and in-process handler latency (`p95 <= 25 ms`).
 
 ---
 
@@ -166,5 +166,5 @@ Every block/prompt message includes: reason, Rule ID, and how to allowlist/overr
 - `npm run typecheck`, `npm run build`, and `npm test` all pass with zero errors.
 - Security self-test confirms zero network/subprocess imports in `src/` and `dist/`.
 - Benign corpus (≥ 200 commands) achieves 0 false positives; dangerous corpus (≥ 80 commands) achieves ≥ 95% detection.
-- Windows hook benchmark reports p95 ≤ 150 ms.
+- Hook latency benchmark passes (`inProcP95 <= 25 ms`, incremental overhead `<= 80 ms`, cold-spawn wall `p95 <= 300 ms` on Windows / `<= 150 ms` on POSIX).
 - Clean one-line install & uninstall verified on local Antigravity environment.

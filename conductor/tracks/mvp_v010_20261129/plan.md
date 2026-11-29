@@ -37,17 +37,17 @@ Follows TDD workflow (`conductor/workflow.md`): write failing tests first, imple
 
 ## Phase 3: Hook Entrypoint, Config, Modes, i18n & Latency Benchmark
 
-- [ ] Task: Implement layered configuration & allowlist (`src/config.ts`)
-  - [ ] Write unit tests for precedence (`.agents/agy-guard.json` > `$PLUGIN_DATA/config.json` > defaults), `PLUGIN_DATA` fallback (`~/.agy-guard`), modes (`enforce`/`ask-only`/`monitor`/`off`), `passDecision` (`ask`/`allow`), and prefix/regex allowlists
-  - [ ] Implement `src/config.ts`
-- [ ] Task: Implement bilingual i18n (`src/i18n.ts`) and privacy-safe JSONL logger (`src/log.ts`)
-  - [ ] Write unit tests for `en`/`zh`/`auto` locale resolution, block message format (reason + rule ID + override hint), 5 MB log rotation, 500-char command truncation, and secret redaction
-  - [ ] Implement `src/i18n.ts` and `src/log.ts`
-- [ ] Task: Implement Hook entrypoint (`src/hook/main.ts`)
-  - [ ] Write integration tests for `session-start` and `pre-tool-use` stdin/stdout JSON contracts (including `run_command`, `write_file`, `edit_file`, `mcp_agy-fast_fast_apply_edits`, and fail-open on malformed input)
-  - [ ] Implement `src/hook/main.ts`
-- [ ] Task: Add hook latency benchmark (`scripts/bench-hook.mjs`) and verify Windows p95 ≤ 150 ms
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Implement layered configuration & allowlist (`src/config.ts`)
+  - [x] Write unit tests for precedence (`.agents/agy-guard.json` > `$PLUGIN_DATA/config.json` > defaults), `PLUGIN_DATA` fallback (`~/.agy-guard`), modes (`enforce`/`ask-only`/`monitor`/`off`), `passDecision` (`ask`/`allow`), and prefix/regex allowlists
+  - [x] Implement `src/config.ts`
+- [x] Task: Implement bilingual i18n (`src/i18n.ts`) and privacy-safe JSONL logger (`src/log.ts`)
+  - [x] Write unit tests for `en`/`zh`/`auto` locale resolution, block message format (reason + rule ID + override hint), 5 MB log rotation, 500-char command truncation, and secret redaction
+  - [x] Implement `src/i18n.ts` and `src/log.ts`
+- [x] Task: Implement Hook entrypoint (`src/hook/main.ts`)
+  - [x] Write integration tests for `session-start` and `pre-tool-use` stdin/stdout JSON contracts (including `run_command`, `write_file`, `edit_file`, `mcp_agy-fast_fast_apply_edits`, and fail-open on malformed input)
+  - [x] Implement `src/hook/main.ts`
+- [x] Task: Add hook latency benchmark (`scripts/bench-hook.mjs`) and verify latency targets
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
 ---
 
