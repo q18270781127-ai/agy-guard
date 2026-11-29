@@ -37,6 +37,17 @@ test("config precedence: workspace .agents/agy-guard.json overrides global dataD
     assert.equal(isAllowlisted("rm -rf /", "G001", cfg), false);
     assert.equal(resolveDataDir({ PLUGIN_DATA: dataDir }, tmp), path.resolve(dataDir));
     assert.equal(resolveDataDir({}, tmp), path.join(tmp, ".agy-guard"));
+
+    // Auto-detect ~/.gemini/antigravity/plugin_data/agy-guard when host plugin_data exists
+    const hostPluginData = path.join(tmp, ".gemini", "antigravity", "plugin_data");
+    fs.mkdirSync(path.join(hostPluginData, "agy-guard"), { recursive: true });
+    assert.equal(resolveDataDir({}, tmp), path.join(hostPluginData, "agy-guard"));
+
+    // Normalize sibling plugin_data/<other> to plugin_data/agy-guard
+    assert.equal(
+      resolveDataDir({ PLUGIN_DATA: path.join(hostPluginData, "usage-monitor") }, tmp),
+      path.join(hostPluginData, "agy-guard"),
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

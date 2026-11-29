@@ -413,8 +413,24 @@ export function capturePreToolSnapshot(input: CaptureSnapshotInput): string | un
   return id;
 }
 
+function resolveSnapshotWorkspaceRoot(workspaceRoot: string, dataDir: string): string {
+  const start = path.resolve(workspaceRoot);
+  let cur = start;
+  while (true) {
+    const bucket = path.join(getSnapshotsRoot(dataDir), getWorkspaceKey(cur));
+    if (fs.existsSync(bucket)) {
+      return cur;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return start;
+}
+
 export function listSnapshots(workspaceRoot: string, dataDir: string): SnapshotSummary[] {
-  const wsKey = getWorkspaceKey(path.resolve(workspaceRoot));
+  const effectiveRoot = resolveSnapshotWorkspaceRoot(workspaceRoot, dataDir);
+  const wsKey = getWorkspaceKey(effectiveRoot);
   const wsBucketDir = path.join(getSnapshotsRoot(dataDir), wsKey);
   if (!fs.existsSync(wsBucketDir)) return [];
 
@@ -452,7 +468,7 @@ function isProbablyBinary(buf: Buffer): boolean {
 }
 
 export function diffSnapshot(workspaceRoot: string, dataDir: string, snapshotId: string): string {
-  const wsRoot = path.resolve(workspaceRoot);
+  const wsRoot = resolveSnapshotWorkspaceRoot(workspaceRoot, dataDir);
   const snap = findSnapshot(wsRoot, dataDir, snapshotId);
   const sections: string[] = [];
 
@@ -518,11 +534,16 @@ export function restoreSnapshot(
   snapshotId: string,
   opts: { file?: string; dryRun?: boolean } = {},
 ): RestoreResult {
-  const wsRoot = path.resolve(workspaceRoot);
+  const requestedRoot = path.resolve(workspaceRoot);
+  const wsRoot = resolveSnapshotWorkspaceRoot(requestedRoot, dataDir);
   const snap = findSnapshot(wsRoot, dataDir, snapshotId);
-  const selected = opts.file
-    ? snap.files.filter((f) => f.rel === opts.file!.replace(/\\/g, "/"))
-    : snap.files;
+  let selected = snap.files;
+  if (opts.file) {
+    const normFilter = opts.file.replace(/\\/g, "/").replace(/^\.\//, "");
+    const subPrefix = requestedRoot !== wsRoot ? toPosixRel(wsRoot, requestedRoot) : "";
+    const prefixedFilter = subPrefix && !subPrefix.startsWith("..") ? `${subPrefix}/${normFilter}` : normFilter;
+    selected = snap.files.filter((f) => f.rel === normFilter || f.rel === prefixedFilter);
+  }
 
   const restored: string[] = [];
   const deleted: string[] = [];

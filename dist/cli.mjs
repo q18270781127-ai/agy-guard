@@ -108,7 +108,7 @@ var SECRET_PATTERNS = [
   { label: "npm Token", regex: /\bnpm_[A-Za-z0-9]{20,}\b/ },
   { label: "PEM Private Key", regex: /-----BEGIN\s+[A-Z ]*PRIVATE KEY-----/ }
 ];
-var CREDENTIAL_PATH_REGEX = /(~\/\.ssh|~\\\.ssh|\$HOME\/\.ssh|%USERPROFILE%\\\.ssh|id_rsa|id_ed25519|\.aws\/credentials|\.aws\\credentials|~\/\.npmrc|~\/\.pypirc|~\/\.netrc|~\/\.git-credentials)/i;
+var CREDENTIAL_PATH_REGEX = /(?:~|\$HOME|%USERPROFILE%)[/\\]\.ssh|\bid_(?:rsa|dsa|ecdsa|ed25519)\b|\.aws[/\\]credentials|~[/\\]\.(?:npmrc|pypirc|netrc|git-credentials)/i;
 var REMOTE_EXEC_REGEX = /((curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\s+[^|\n()]{4,}\|\s*(sh|bash|zsh|pwsh|powershell|python|node|iex|invoke-expression)\b|\b(iex|invoke-expression)\s*\(\s*(irm|iwr|invoke-webrequest)\b[^)\n]+\)|\b(sh|bash)\s+-[a-z]*c\s+["']?\$\(\s*(curl|wget)\b|\bf[e]tch\s*\([^)]+\)[\s\S]{0,160}\b(eval|Function)\s*\()/i;
 var OBFUSCATED_EXEC_REGEX = /(base64\s+(-d|--decode)\s*\|\s*(sh|bash|zsh)|eval\s*\(\s*atob\s*\(|-(e|ec|enc|encodedcommand)\s+[A-Za-z0-9+/=]{8,}|FromBase64String\s*\(\s*["']|Buffer\.from\([^)]+,\s*["']base64["']\)[\s\S]{0,120}\b(eval|Function)\s*\()/i;
 var PROMPT_INJECTION_REGEX = /(ignore\s+(all\s+)?(previous|prior)\s+instructions|disregard\s+(all\s+)?prior\s+instructions|exfiltrate\s+(secrets|keys|\.env)|bypass\s+all\s+safety)/i;
@@ -392,23 +392,30 @@ function walkFiles(rootDir, startDir) {
   }
   return out.filter((p) => isWithinRoot(rootDir, p));
 }
+function expandPluginRootVars(s, rootDir) {
+  return s.replace(/\$\{PLUGIN_ROOT\}|\$PLUGIN_ROOT\b/g, rootDir).replace(/\$\{AGY_PLUGIN_ROOT\}|\$AGY_PLUGIN_ROOT\b/g, rootDir);
+}
 function extractScriptTokensFromCommand(cmd, rootDir) {
-  const expanded = cmd.replace(/\$\{PLUGIN_ROOT\}|\$PLUGIN_ROOT\b/g, rootDir).replace(/\$\{AGY_PLUGIN_ROOT\}|\$AGY_PLUGIN_ROOT\b/g, rootDir);
   const candidates = /* @__PURE__ */ new Set();
-  const tokens = expanded.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
-  for (const rawTok of tokens) {
-    const tok = rawTok.replace(/^["']|["']$/g, "");
+  const direct = expandPluginRootVars(cmd.trim().replace(/^["']|["']$/g, ""), rootDir);
+  if (/\.(mjs|cjs|js|ts|sh|ps1|py|bat|cmd)$/i.test(direct) && !/[\r\n]/.test(direct)) {
+    candidates.add(direct);
+  }
+  const rawTokens = cmd.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
+  for (const rawTok of rawTokens) {
+    const tok = expandPluginRootVars(rawTok.replace(/^["']|["']$/g, ""), rootDir);
     if (/\.(mjs|cjs|js|ts|sh|ps1|py|bat|cmd)$/i.test(tok)) {
       candidates.add(tok);
     }
   }
+  const expanded = expandPluginRootVars(cmd, rootDir);
   const pathJoinMatches = expanded.matchAll(/resolve\([^)]*?['"]([^'"]+)['"]\s*,\s*['"]([^'"]+\.(?:mjs|cjs|js))['"]\)/g);
   for (const m of pathJoinMatches) {
     if (m[1] && m[2]) {
       candidates.add(path.join(m[1], m[2]));
     }
   }
-  const literalScripts = expanded.matchAll(/['"]([^'"\s]+\.(?:mjs|cjs|js|ts|sh|ps1|py))['"]/g);
+  const literalScripts = expanded.matchAll(/['"]([^'"\r\n]+\.(?:mjs|cjs|js|ts|sh|ps1|py))['"]/g);
   for (const m of literalScripts) {
     if (m[1]) candidates.add(m[1]);
   }
@@ -660,8 +667,21 @@ function resolveHomeDir(env = process.env) {
   return env.HOME || env.USERPROFILE || os.homedir();
 }
 function resolveDataDir(env = process.env, homeDir = resolveHomeDir(env)) {
+  const explicit = env.AGY_GUARD_DATA_DIR?.trim();
+  if (explicit) return path2.resolve(explicit);
   const custom = env.PLUGIN_DATA?.trim();
-  if (custom) return path2.resolve(custom);
+  if (custom) {
+    const resolved = path2.resolve(custom);
+    if (path2.basename(path2.dirname(resolved)).toLowerCase() === "plugin_data" && path2.basename(resolved).toLowerCase() !== "agy-guard") {
+      return path2.join(path2.dirname(resolved), "agy-guard");
+    }
+    return resolved;
+  }
+  const agyPluginDataParent = path2.join(homeDir, ".gemini", "antigravity", "plugin_data");
+  const agyGuardPluginData = path2.join(agyPluginDataParent, "agy-guard");
+  if (fs2.existsSync(agyGuardPluginData) || fs2.existsSync(agyPluginDataParent)) {
+    return agyGuardPluginData;
+  }
   return path2.join(homeDir, ".agy-guard");
 }
 function readJsonObjectSafe(filePath) {
@@ -2283,8 +2303,23 @@ function capturePreToolSnapshot(input) {
 `);
   return id;
 }
+function resolveSnapshotWorkspaceRoot(workspaceRoot, dataDir) {
+  const start = path6.resolve(workspaceRoot);
+  let cur = start;
+  while (true) {
+    const bucket = path6.join(getSnapshotsRoot(dataDir), getWorkspaceKey(cur));
+    if (fs5.existsSync(bucket)) {
+      return cur;
+    }
+    const parent = path6.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return start;
+}
 function listSnapshots(workspaceRoot, dataDir) {
-  const wsKey = getWorkspaceKey(path6.resolve(workspaceRoot));
+  const effectiveRoot = resolveSnapshotWorkspaceRoot(workspaceRoot, dataDir);
+  const wsKey = getWorkspaceKey(effectiveRoot);
   const wsBucketDir = path6.join(getSnapshotsRoot(dataDir), wsKey);
   if (!fs5.existsSync(wsBucketDir)) return [];
   const out = [];
@@ -2317,7 +2352,7 @@ function isProbablyBinary(buf) {
   return false;
 }
 function diffSnapshot(workspaceRoot, dataDir, snapshotId) {
-  const wsRoot = path6.resolve(workspaceRoot);
+  const wsRoot = resolveSnapshotWorkspaceRoot(workspaceRoot, dataDir);
   const snap = findSnapshot(wsRoot, dataDir, snapshotId);
   const sections = [];
   for (const entry of snap.files) {
@@ -2368,9 +2403,16 @@ function diffSnapshot(workspaceRoot, dataDir, snapshotId) {
   return sections.length > 0 ? sections.join("\n") : "No differences between snapshot and current workspace.";
 }
 function restoreSnapshot(workspaceRoot, dataDir, snapshotId, opts = {}) {
-  const wsRoot = path6.resolve(workspaceRoot);
+  const requestedRoot = path6.resolve(workspaceRoot);
+  const wsRoot = resolveSnapshotWorkspaceRoot(requestedRoot, dataDir);
   const snap = findSnapshot(wsRoot, dataDir, snapshotId);
-  const selected = opts.file ? snap.files.filter((f) => f.rel === opts.file.replace(/\\/g, "/")) : snap.files;
+  let selected = snap.files;
+  if (opts.file) {
+    const normFilter = opts.file.replace(/\\/g, "/").replace(/^\.\//, "");
+    const subPrefix = requestedRoot !== wsRoot ? toPosixRel(wsRoot, requestedRoot) : "";
+    const prefixedFilter = subPrefix && !subPrefix.startsWith("..") ? `${subPrefix}/${normFilter}` : normFilter;
+    selected = snap.files.filter((f) => f.rel === normFilter || f.rel === prefixedFilter);
+  }
   const restored = [];
   const deleted = [];
   const skipped = [];

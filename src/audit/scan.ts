@@ -128,21 +128,29 @@ function walkFiles(rootDir: string, startDir: string): string[] {
   return out.filter((p) => isWithinRoot(rootDir, p));
 }
 
-function extractScriptTokensFromCommand(cmd: string, rootDir: string): string[] {
-  const expanded = cmd
+function expandPluginRootVars(s: string, rootDir: string): string {
+  return s
     .replace(/\$\{PLUGIN_ROOT\}|\$PLUGIN_ROOT\b/g, rootDir)
     .replace(/\$\{AGY_PLUGIN_ROOT\}|\$AGY_PLUGIN_ROOT\b/g, rootDir);
-  const candidates = new Set<string>();
+}
 
-  const tokens = expanded.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
-  for (const rawTok of tokens) {
-    const tok = rawTok.replace(/^["']|["']$/g, "");
+function extractScriptTokensFromCommand(cmd: string, rootDir: string): string[] {
+  const candidates = new Set<string>();
+  const direct = expandPluginRootVars(cmd.trim().replace(/^["']|["']$/g, ""), rootDir);
+  if (/\.(mjs|cjs|js|ts|sh|ps1|py|bat|cmd)$/i.test(direct) && !/[\r\n]/.test(direct)) {
+    candidates.add(direct);
+  }
+
+  const rawTokens = cmd.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
+  for (const rawTok of rawTokens) {
+    const tok = expandPluginRootVars(rawTok.replace(/^["']|["']$/g, ""), rootDir);
     if (/\.(mjs|cjs|js|ts|sh|ps1|py|bat|cmd)$/i.test(tok)) {
       candidates.add(tok);
     }
   }
 
   // Also detect p.resolve(d,'dist','hook.mjs') or path literals inside `node -e "..."` bootstrappers
+  const expanded = expandPluginRootVars(cmd, rootDir);
   const pathJoinMatches = expanded.matchAll(/resolve\([^)]*?['"]([^'"]+)['"]\s*,\s*['"]([^'"]+\.(?:mjs|cjs|js))['"]\)/g);
   for (const m of pathJoinMatches) {
     if (m[1] && m[2]) {
@@ -150,7 +158,7 @@ function extractScriptTokensFromCommand(cmd: string, rootDir: string): string[] 
     }
   }
 
-  const literalScripts = expanded.matchAll(/['"]([^'"\s]+\.(?:mjs|cjs|js|ts|sh|ps1|py))['"]/g);
+  const literalScripts = expanded.matchAll(/['"]([^'"\r\n]+\.(?:mjs|cjs|js|ts|sh|ps1|py))['"]/g);
   for (const m of literalScripts) {
     if (m[1]) candidates.add(m[1]);
   }

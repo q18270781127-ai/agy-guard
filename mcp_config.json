@@ -8,6 +8,20 @@
       "env": {
         "PLUGIN_DATA": "${PLUGIN_DATA}",
         "PLUGIN_ROOT": "${PLUGIN_ROOT}"
+      },
+      "tools": {
+        "agy_guard_check": {
+          "eager": true
+        },
+        "agy_guard_audit": {
+          "eager": true
+        },
+        "agy_guard_snapshots": {
+          "eager": true
+        },
+        "agy_guard_diff": {
+          "eager": true
+        }
       }
     }
   }

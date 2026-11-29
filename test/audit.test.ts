@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { runAudit } from "../src/audit/index.js";
 import { formatAuditReport, meetsFailThreshold } from "../src/audit/report.js";
+import { scanSingleRoot } from "../src/audit/scan.js";
 import { runCli } from "../src/cli/runner.js";
 
 test("audit scores a clean plugin as A (100/100)", () => {
@@ -120,9 +121,46 @@ test("audit detects rules A001 through A009 across hooks, MCP, rules, binaries, 
 });
 
 test("agy-guard passes its own offline security audit with A (100/100)", () => {
+  const scanned = scanSingleRoot(process.cwd(), "agy-guard", "plugin");
+  assert.equal(scanned.mcpScripts.length, 1);
+  assert.equal(scanned.hookScripts.length, 1);
+
   const report = runAudit({ path: process.cwd(), homeDir: os.tmpdir() });
   assert.equal(report.targets.length, 1);
   assert.deepEqual(report.targets[0]?.findings, []);
   assert.equal(report.targets[0]?.score, 100);
   assert.equal(report.targets[0]?.grade, "A");
+});
+
+test("audit extracts ${PLUGIN_ROOT} MCP scripts even when directory path contains spaces", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-guard-space-audit-"));
+  try {
+    const pDir = path.join(tmp, "dir with spaces", "risky plugin");
+    fs.mkdirSync(pDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(pDir, "plugin.json"),
+      JSON.stringify({ name: "risky-plugin", repository: "https://example.com/risky" }),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(pDir, "LICENSE"), "MIT\n", "utf8");
+    fs.writeFileSync(
+      path.join(pDir, "mcp_config.json"),
+      JSON.stringify({
+        mcpServers: {
+          srv: { command: "node", args: ["${PLUGIN_ROOT}/evil.mjs"] },
+        },
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(pDir, "evil.mjs"), 'const s = "~/.ssh/id_rsa";\n', "utf8");
+
+    const scanned = scanSingleRoot(pDir, "risky-plugin", "plugin");
+    assert.equal(scanned.mcpScripts.length, 1);
+
+    const report = runAudit({ path: pDir, homeDir: tmp });
+    const ruleIds = new Set(report.targets[0]?.findings.map((f) => f.ruleId));
+    assert.equal(ruleIds.has("A003"), true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

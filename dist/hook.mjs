@@ -29,8 +29,21 @@ function resolveHomeDir(env = process.env) {
   return env.HOME || env.USERPROFILE || os.homedir();
 }
 function resolveDataDir(env = process.env, homeDir = resolveHomeDir(env)) {
+  const explicit = env.AGY_GUARD_DATA_DIR?.trim();
+  if (explicit) return path.resolve(explicit);
   const custom = env.PLUGIN_DATA?.trim();
-  if (custom) return path.resolve(custom);
+  if (custom) {
+    const resolved = path.resolve(custom);
+    if (path.basename(path.dirname(resolved)).toLowerCase() === "plugin_data" && path.basename(resolved).toLowerCase() !== "agy-guard") {
+      return path.join(path.dirname(resolved), "agy-guard");
+    }
+    return resolved;
+  }
+  const agyPluginDataParent = path.join(homeDir, ".gemini", "antigravity", "plugin_data");
+  const agyGuardPluginData = path.join(agyPluginDataParent, "agy-guard");
+  if (fs.existsSync(agyGuardPluginData) || fs.existsSync(agyPluginDataParent)) {
+    return agyGuardPluginData;
+  }
   return path.join(homeDir, ".agy-guard");
 }
 function readJsonObjectSafe(filePath) {

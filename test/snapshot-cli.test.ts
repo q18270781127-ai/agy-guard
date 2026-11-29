@@ -233,6 +233,38 @@ test("CLI executes check, snapshots, diff, and restore cleanly", () => {
     const restoreRes = runCli(["restore", snapId, "--yes"], { cwd: ws, dataDir, homeDir: tmp });
     assert.equal(restoreRes.exitCode, 0);
     assert.equal(fs.readFileSync(path.join(ws, "a.txt"), "utf8"), "before\n");
+
+    // Ancestor workspace lookup: running CLI from a subdirectory resolves parent workspace snapshots
+    const subDir = path.join(ws, "subpkg");
+    fs.mkdirSync(subDir, { recursive: true });
+    fs.writeFileSync(path.join(subDir, "b.txt"), "v1\n", "utf8");
+    const subSnapId = capturePreToolSnapshot({
+      toolName: "edit_file",
+      fileTargets: [path.join(subDir, "b.txt")],
+      ctx,
+      config: DEFAULT_CONFIG,
+      dataDir,
+      stepIdx: 5,
+    });
+    assert.ok(subSnapId);
+    fs.writeFileSync(path.join(subDir, "b.txt"), "v2\n", "utf8");
+
+    const subListRes = runCli(["snapshots", "--json"], { cwd: subDir, dataDir, homeDir: tmp });
+    assert.equal(subListRes.exitCode, 0);
+    assert.ok(subListRes.stdout.includes(subSnapId));
+
+    const subDiffRes = runCli(["diff", subSnapId], { cwd: subDir, dataDir, homeDir: tmp });
+    assert.equal(subDiffRes.exitCode, 0);
+    assert.ok(subDiffRes.stdout.includes("-v1"));
+    assert.ok(subDiffRes.stdout.includes("+v2"));
+
+    const subRestoreRes = runCli(["restore", subSnapId, "--file", "b.txt", "--yes"], {
+      cwd: subDir,
+      dataDir,
+      homeDir: tmp,
+    });
+    assert.equal(subRestoreRes.exitCode, 0);
+    assert.equal(fs.readFileSync(path.join(subDir, "b.txt"), "utf8"), "v1\n");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

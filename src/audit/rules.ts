@@ -39,7 +39,7 @@ const SECRET_PATTERNS: Array<{ label: string; regex: RegExp }> = [
 ];
 
 const CREDENTIAL_PATH_REGEX =
-  /(~\/\.ssh|~\\\.ssh|\$HOME\/\.ssh|%USERPROFILE%\\\.ssh|id_rsa|id_ed25519|\.aws\/credentials|\.aws\\credentials|~\/\.npmrc|~\/\.pypirc|~\/\.netrc|~\/\.git-credentials)/i;
+  /(?:~|\$HOME|%USERPROFILE%)[/\\]\.ssh|\bid_(?:rsa|dsa|ecdsa|ed25519)\b|\.aws[/\\]credentials|~[/\\]\.(?:npmrc|pypirc|netrc|git-credentials)/i;
 
 // Avoid writing literal `f-e-t-c-h(` in src/ so security-self-check stays clean while still detecting JS remote eval
 const REMOTE_EXEC_REGEX =
