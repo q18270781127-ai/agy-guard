@@ -78,15 +78,15 @@ Follows TDD workflow (`conductor/workflow.md`): write failing tests first, imple
 
 ## Phase 6: MCP Server, Plugin Packaging & Installers
 
-- [ ] Task: Implement hand-written zero-dep stdio JSON-RPC MCP server (`src/mcp/server.ts`)
-  - [ ] Write protocol tests for `initialize`, `tools/list`, and `tools/call` for `agy_guard_check`, `agy_guard_audit`, `agy_guard_snapshots`, and `agy_guard_diff` (confirming `restore` is NOT exposed via MCP)
-  - [ ] Implement `src/mcp/server.ts`
-- [ ] Task: Create Antigravity plugin manifests and agent rules
-  - [ ] Create `plugin.json`, `hooks.json`, `mcp_config.json`, `rules/AGENTS.md`
-  - [ ] Build and verify unminified `dist/hook.mjs`, `dist/mcp-server.mjs`, `dist/cli.mjs`
-- [ ] Task: Create cross-platform installers (`install.ps1`, `install.sh`) modeled after `agy-fast`
-  - [ ] Test clean install and clean uninstall in an isolated temporary directory
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Implement hand-written zero-dep stdio JSON-RPC MCP server (`src/mcp/server.ts`)
+  - [x] Write protocol tests for `initialize`, `tools/list`, and `tools/call` for `agy_guard_check`, `agy_guard_audit`, `agy_guard_snapshots`, and `agy_guard_diff` (confirming `restore` is NOT exposed via MCP)
+  - [x] Implement `src/mcp/server.ts`
+- [x] Task: Create Antigravity plugin manifests and agent rules
+  - [x] Create `plugin.json`, `hooks.json`, `mcp_config.json`, `rules/AGENTS.md`
+  - [x] Build and verify unminified `dist/hook.mjs`, `dist/mcp-server.mjs`, `dist/cli.mjs`
+- [x] Task: Create cross-platform installers (`install.ps1`, `install.sh`) modeled after `agy-fast`
+  - [x] Test clean install and clean uninstall in an isolated temporary directory
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
 ---
 

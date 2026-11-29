@@ -1,0 +1,27 @@
+{
+  "name": "agy-guard",
+  "displayName": "agy-guard",
+  "version": "0.1.0",
+  "description": "100% local, zero-dependency runtime safety guard, pre-write snapshotter, and offline plugin security auditor for Google Antigravity.",
+  "author": {
+    "name": "Mr.Joeji",
+    "url": "https://github.com/q18270781127-ai"
+  },
+  "homepage": "https://github.com/q18270781127-ai/agy-guard",
+  "repository": "https://github.com/q18270781127-ai/agy-guard",
+  "license": "MIT",
+  "keywords": [
+    "antigravity",
+    "security",
+    "guardrails",
+    "snapshot",
+    "audit",
+    "mcp",
+    "hooks"
+  ],
+  "suggestedPrompts": [
+    "Audit all installed Antigravity plugins and workspace configs using agy_guard_audit",
+    "Check whether a shell command is flagged by agy_guard_check before running it",
+    "List recent pre-write file snapshots with agy_guard_snapshots"
+  ]
+}

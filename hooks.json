@@ -1,0 +1,23 @@
+{
+  "agy-guard": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./dist/hook.mjs session-start",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_file|edit_file|mcp_agy-fast_fast_apply_edits",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./dist/hook.mjs pre-tool-use",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

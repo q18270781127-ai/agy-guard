@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "guard": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/dist/mcp-server.mjs"
+      ],
+      "env": {
+        "PLUGIN_DATA": "${PLUGIN_DATA}",
+        "PLUGIN_ROOT": "${PLUGIN_ROOT}"
+      }
+    }
+  }
+}
