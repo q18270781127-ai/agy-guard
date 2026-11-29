@@ -100,3 +100,14 @@ Follows TDD workflow (`conductor/workflow.md`): write failing tests first, imple
   - [x] Create `.github/dependabot.yml`, `.github/workflows/codeql.yml`, `.github/workflows/release.yml` (with SHA256 checksums)
 - [x] Task: Final end-to-end verification (typecheck, build, full test suite, security self-test, hook benchmark)
 - [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+
+---
+
+## Phase: Review Fixes & Stress Hardening
+
+- [x] Task: Apply review suggestions (14 Goldfish + `conductor-review` findings, 100% corpus enforcement, 7-scenario stress suite) `080b65e`
+  - [x] Fix POSIX `/etc` vs Windows `/flag` misclassification (`shell-parse.ts`) and per-segment allowlist / workspace privilege boundary (`config.ts`, `rules.ts`)
+  - [x] Fix dot-segment & ADS path normalization, symlink/junction checks, `git -C`, PowerShell `-EncodedCommand`/params, redirections, `apply_edits`/`run_checks` (`paths.ts`, `shell-parse.ts`, `rules.ts`, `handler.ts`)
+  - [x] Fix `gcSnapshots` partial quota eviction, atomic snapshot dir reservation, symlink-safe restore, and `diff --workspace` flag parsing (`store.ts`, `runner.ts`)
+  - [x] Fix MCP multi-header `Content-Length` + split UTF-8 + batching, secret redaction/rotation, `hooks.json` CWD-safe bootstrapper, BOM-safe installer, and ReDoS in `checkForkBomb`
+  - [x] Add regression tests (24/24 passing, 100% dangerous corpus, 0% FP) and 7-scenario `scripts/stress-benchmark.mjs`
