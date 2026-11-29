@@ -11,6 +11,7 @@ English | [简体中文](./README.zh-CN.md)
 [![CI](https://github.com/q18270781127-ai/agy-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/q18270781127-ai/agy-guard/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/q18270781127-ai/agy-guard/actions/workflows/codeql.yml/badge.svg)](https://github.com/q18270781127-ai/agy-guard/actions/workflows/codeql.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Glama MCP Server](https://glama.ai/mcp/servers/q18270781127-ai/agy-guard/badges/score.svg)](https://glama.ai/mcp/servers/q18270781127-ai/agy-guard)
 
 <p align="center">
   <img src="./assets/demo.svg" width="840" alt="agy-guard animated terminal walkthrough" />
