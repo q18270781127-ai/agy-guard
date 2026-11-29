@@ -1,4 +1,5 @@
 import path from "node:path";
+import { handleAuditCli } from "../audit/index.js";
 import { loadConfig, resolveDataDir, resolveHomeDir } from "../config.js";
 import type { PathContext } from "../guard/paths.js";
 import { evaluateCommand } from "../guard/rules.js";
@@ -154,10 +155,8 @@ export function runCli(argv: string[], opts: CliOptions = {}): CliResult {
   }
 
   if (cmd === "audit") {
-    if (!registeredAuditHandler) {
-      return { exitCode: 1, stdout: "", stderr: "Audit module not initialized.\n" };
-    }
-    return registeredAuditHandler(rest, { cwd, dataDir, homeDir, env });
+    const handler = registeredAuditHandler ?? handleAuditCli;
+    return handler(rest, { cwd, dataDir, homeDir, env });
   }
 
   return { exitCode: 1, stdout: "", stderr: `Unknown command "${cmd}". Run "agy-guard --help".\n` };

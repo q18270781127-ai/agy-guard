@@ -65,14 +65,14 @@ Follows TDD workflow (`conductor/workflow.md`): write failing tests first, imple
 
 ## Phase 5: Offline Plugin & Configuration Security Auditor
 
-- [ ] Task: Implement read-only discovery scanner (`src/audit/scan.ts`)
-  - [ ] Create synthetic plugin fixtures in `test/fixtures/plugins/` (clean plugin, obfuscated hook, hardcoded secret, prompt injection/bidi rule, static `allow` hook, unpinned MCP, binary payload)
-  - [ ] Write unit tests for discovering plugins, `hooks.json`, global/plugin `mcp_config.json`, `rules/*.md`, `skills/**/SKILL.md`, and hook scripts
-  - [ ] Implement `src/audit/scan.ts`
-- [ ] Task: Implement static audit rules (`src/audit/rules.ts`, `A001`–`A009`) and scoring/report renderer (`src/audit/report.ts`)
-  - [ ] Write unit tests for all `A001`–`A009` detections, 100-point A–F grading, terminal table / `--json` / `--md` formats, and `--fail-on <severity>` exit codes
-  - [ ] Implement `src/audit/rules.ts`, `src/audit/report.ts`, and wire `agy-guard audit` into `src/cli/main.ts`
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Implement read-only discovery scanner (`src/audit/scan.ts`)
+  - [x] Create synthetic plugin fixtures in tests (clean plugin, obfuscated hook, hardcoded secret, prompt injection/bidi rule, static `allow` hook, unpinned MCP, binary payload)
+  - [x] Write unit tests for discovering plugins, `hooks.json`, global/plugin `mcp_config.json`, `rules/*.md`, `skills/**/SKILL.md`, and hook scripts
+  - [x] Implement `src/audit/scan.ts`
+- [x] Task: Implement static audit rules (`src/audit/rules.ts`, `A001`–`A009`) and scoring/report renderer (`src/audit/report.ts`)
+  - [x] Write unit tests for all `A001`–`A009` detections, 100-point A–F grading, terminal table / `--json` / `--md` formats, and `--fail-on <severity>` exit codes
+  - [x] Implement `src/audit/rules.ts`, `src/audit/report.ts`, and wire `agy-guard audit` into `src/cli/main.ts`
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
 ---
 

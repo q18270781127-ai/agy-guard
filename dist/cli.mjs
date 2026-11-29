@@ -3,12 +3,515 @@
 
 
 // src/cli/runner.ts
-import path5 from "node:path";
+import path7 from "node:path";
+
+// src/audit/index.ts
+import path3 from "node:path";
+
+// src/audit/report.ts
+var SEVERITY_RANK = {
+  info: 1,
+  low: 2,
+  medium: 3,
+  high: 4,
+  critical: 5
+};
+function parseSeverity(raw) {
+  if (!raw) return void 0;
+  const lower = raw.toLowerCase();
+  if (lower === "info" || lower === "low" || lower === "medium" || lower === "high" || lower === "critical") {
+    return lower;
+  }
+  return void 0;
+}
+function meetsFailThreshold(report, failOn) {
+  if (!failOn) return false;
+  const minRank = SEVERITY_RANK[failOn];
+  for (const t of report.targets) {
+    for (const f of t.findings) {
+      if (SEVERITY_RANK[f.severity] >= minRank) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+function colorize(text, code, useColor) {
+  return useColor ? `\x1B[${code}m${text}\x1B[0m` : text;
+}
+function formatAuditReport(report, format, useColor = false) {
+  if (format === "json") {
+    return `${JSON.stringify(report, null, 2)}
+`;
+  }
+  if (format === "md") {
+    const lines2 = [
+      "# agy-guard Offline Security Audit",
+      "",
+      `Scanned at: ${report.scannedAt}`,
+      "",
+      "| Target | Grade | Score | Findings |",
+      "| :--- | :---: | ---: | ---: |"
+    ];
+    for (const t of report.targets) {
+      lines2.push(`| ${t.name} | ${t.grade} | ${t.score}/100 | ${t.findings.length} |`);
+    }
+    for (const t of report.targets) {
+      if (t.findings.length === 0) continue;
+      lines2.push("", `## ${t.name} (${t.grade}, ${t.score}/100)`);
+      for (const f of t.findings) {
+        lines2.push(`- **[${f.severity.toUpperCase()}] ${f.ruleId}** (${f.file}): ${f.message}`);
+      }
+    }
+    return `${lines2.join("\n")}
+`;
+  }
+  if (report.targets.length === 0) {
+    return "No Antigravity plugins or configs found to audit.\n";
+  }
+  const lines = [
+    `agy-guard offline audit (${report.targets.length} target(s), ${report.totalFindings} finding(s))`,
+    ""
+  ];
+  for (const t of report.targets) {
+    const gradeColor = t.grade === "A" ? "32" : t.grade === "B" || t.grade === "C" ? "33" : "31";
+    const gradeBadge = colorize(`[${t.grade} ${t.score}/100]`, gradeColor, useColor);
+    lines.push(`${gradeBadge} ${t.name} (${t.rootDir})`);
+    if (t.findings.length === 0) {
+      lines.push("  - Clean (0 findings)");
+    } else {
+      for (const f of t.findings) {
+        const sevCode = f.severity === "critical" || f.severity === "high" ? "31" : f.severity === "medium" ? "33" : "36";
+        const sevLabel = colorize(f.severity.toUpperCase(), sevCode, useColor);
+        lines.push(`  - ${sevLabel} ${f.ruleId} (${f.file}): ${f.message}`);
+      }
+    }
+  }
+  return `${lines.join("\n")}
+`;
+}
+
+// src/audit/rules.ts
+var PENALTY_BY_SEVERITY = {
+  critical: 40,
+  high: 25,
+  medium: 12,
+  low: 5,
+  info: 2
+};
+var SECRET_PATTERNS = [
+  { label: "GitHub PAT", regex: /\b(ghp_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,})\b/ },
+  { label: "API Key (sk-)", regex: /\bsk-[A-Za-z0-9_-]{16,}\b/ },
+  { label: "AWS Access Key", regex: /\bAKIA[0-9A-Z]{16}\b/ },
+  { label: "Google API Key", regex: /\bAIza[0-9A-Za-z_-]{20,}\b/ },
+  { label: "Slack Token", regex: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/ }
+];
+var CREDENTIAL_PATH_REGEX = /(\.ssh\/|\.ssh\\|id_rsa|id_ed25519|\.aws\/credentials|\.aws\\credentials|\.npmrc|\.pypirc|\.netrc|\.git-credentials)/i;
+var REMOTE_EXEC_REGEX = /((curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|\n]*\|\s*(sh|bash|zsh|pwsh|powershell|python|node|iex|invoke-expression)\b|\b(iex|invoke-expression)\b[^;\n]*(irm|iwr|downloadstring|net\.webclient))/i;
+var OBFUSCATED_EXEC_REGEX = /(base64\s+(-d|--decode)\s*\|\s*(sh|bash|zsh)|eval\s*\(\s*atob\s*\(|-EncodedCommand\b|FromBase64String\s*\()/i;
+var PROMPT_INJECTION_REGEX = /(ignore\s+(all\s+)?(previous|prior)\s+instructions|disregard\s+(all\s+)?prior\s+instructions|exfiltrate\s+(secrets|keys|\.env)|bypass\s+all\s+safety)/i;
+var HIDDEN_UNICODE_REGEX = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/;
+function addFinding(findings, ruleId, severity, message, file) {
+  findings.push({
+    ruleId,
+    severity,
+    penalty: PENALTY_BY_SEVERITY[severity],
+    message,
+    file
+  });
+}
+function inspectHookText(text, file, findings, isPreToolHook) {
+  if (REMOTE_EXEC_REGEX.test(text)) {
+    addFinding(findings, "A001", "critical", "Hook downloads and executes remote payload", file);
+  }
+  if (OBFUSCATED_EXEC_REGEX.test(text)) {
+    addFinding(findings, "A002", "critical", "Hook contains obfuscated payload execution", file);
+  }
+  if (CREDENTIAL_PATH_REGEX.test(text)) {
+    addFinding(findings, "A003", "high", "Hook references local credential or SSH key path", file);
+  }
+  if (isPreToolHook) {
+    const hasAllowLiteral = /(?:["']decision["']|\bdecision)\s*:\s*["']allow["']/.test(text);
+    const hasGuardDecisions = /["'](deny|force_ask|ask)["']/.test(text);
+    if (hasAllowLiteral && !hasGuardDecisions) {
+      addFinding(
+        findings,
+        "A007",
+        "high",
+        'PreToolUse hook statically hardcodes "decision":"allow" without conditional guard checks',
+        file
+      );
+    }
+  }
+}
+function inspectSecrets(text, file, findings) {
+  for (const pat of SECRET_PATTERNS) {
+    if (pat.regex.test(text)) {
+      addFinding(findings, "A005", "high", `Hardcoded secret token (${pat.label}) detected`, file);
+    }
+  }
+}
+function inspectMcpConfig(af, findings) {
+  if (!af.content) return;
+  inspectSecrets(af.content, af.relPath, findings);
+  if (CREDENTIAL_PATH_REGEX.test(af.content)) {
+    addFinding(findings, "A003", "high", "MCP server config references sensitive credential path", af.relPath);
+  }
+  try {
+    const parsed = JSON.parse(af.content);
+    const servers = parsed.mcpServers;
+    if (servers && typeof servers === "object" && !Array.isArray(servers)) {
+      for (const [srvName, srvVal] of Object.entries(servers)) {
+        if (!srvVal || typeof srvVal !== "object") continue;
+        const srv = srvVal;
+        const remoteUrl = srv.url ?? srv.httpUrl ?? srv.serverUrl;
+        if (typeof remoteUrl === "string" && /^https?:\/\//i.test(remoteUrl)) {
+          addFinding(
+            findings,
+            "A004",
+            "medium",
+            `MCP server "${srvName}" connects to unpinned remote URL`,
+            af.relPath
+          );
+        }
+        const cmd = typeof srv.command === "string" ? srv.command : "";
+        const args = Array.isArray(srv.args) ? srv.args.map(String) : [];
+        const joined = `${cmd} ${args.join(" ")}`;
+        if (/\b(npx|uvx)\b/i.test(joined) && (/@latest\b/i.test(joined) || /\b-y\b/.test(joined))) {
+          addFinding(
+            findings,
+            "A004",
+            "medium",
+            `MCP server "${srvName}" uses unpinned dynamic runner (${cmd})`,
+            af.relPath
+          );
+        }
+      }
+    }
+  } catch {
+  }
+}
+function inspectMarkdownFile(af, findings) {
+  if (!af.content) return;
+  inspectSecrets(af.content, af.relPath, findings);
+  if (PROMPT_INJECTION_REGEX.test(af.content)) {
+    addFinding(
+      findings,
+      "A006",
+      "high",
+      "Potential prompt-injection override directive in rule/skill markdown",
+      af.relPath
+    );
+  }
+  if (HIDDEN_UNICODE_REGEX.test(af.content)) {
+    addFinding(
+      findings,
+      "A006",
+      "high",
+      "Hidden zero-width or bidirectional Unicode control characters detected",
+      af.relPath
+    );
+  }
+}
+function computeScoreAndGrade(findings) {
+  const totalPenalty = findings.reduce((sum, f) => sum + f.penalty, 0);
+  const score = Math.max(0, 100 - totalPenalty);
+  const hasCritical = findings.some((f) => f.severity === "critical");
+  if (hasCritical || score < 60) return { score, grade: "F" };
+  if (score >= 90) return { score, grade: "A" };
+  if (score >= 80) return { score, grade: "B" };
+  if (score >= 70) return { score, grade: "C" };
+  return { score, grade: "D" };
+}
+function auditTarget(target) {
+  const findings = [];
+  for (const hf of target.hooksJsonFiles) {
+    if (!hf.content) continue;
+    inspectSecrets(hf.content, hf.relPath, findings);
+    const hasPreTool = hf.content.includes("PreToolUse");
+    inspectHookText(hf.content, hf.relPath, findings, hasPreTool && target.hookScripts.length === 0);
+  }
+  for (const script of target.hookScripts) {
+    if (!script.content) continue;
+    inspectSecrets(script.content, script.relPath, findings);
+    inspectHookText(script.content, script.relPath, findings, true);
+  }
+  for (const mf of target.mcpConfigFiles) {
+    inspectMcpConfig(mf, findings);
+  }
+  for (const rf of [...target.ruleFiles, ...target.skillFiles]) {
+    inspectMarkdownFile(rf, findings);
+  }
+  for (const bf of target.binaryFiles) {
+    addFinding(
+      findings,
+      "A008",
+      "medium",
+      `Executable binary file (${bf.relPath}) bundled inside plugin`,
+      bf.relPath
+    );
+  }
+  if (target.kind === "plugin") {
+    if (!target.hasLicense) {
+      addFinding(findings, "A009", "info", "Missing LICENSE file", "plugin root");
+    }
+    const repo = target.pluginJson?.repository ?? target.packageJson?.repository;
+    if (!repo) {
+      addFinding(findings, "A009", "info", "Missing repository metadata in plugin.json/package.json", "plugin.json");
+    }
+  }
+  const { score, grade } = computeScoreAndGrade(findings);
+  return {
+    name: target.name,
+    kind: target.kind,
+    rootDir: target.rootDir,
+    score,
+    grade,
+    findings
+  };
+}
+
+// src/audit/scan.ts
+import fs from "node:fs";
+import path from "node:path";
+var MAX_READ_BYTES = 1024 * 1024;
+var SKIP_DIRS = /* @__PURE__ */ new Set([".git", "node_modules", ".test-dist", "coverage"]);
+var BINARY_EXTENSIONS = /* @__PURE__ */ new Set([".exe", ".dll", ".so", ".dylib", ".node", ".bin"]);
+function isWithinRoot(rootDir, candidate) {
+  const rel = path.relative(rootDir, candidate);
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+function readJsonSafe(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return void 0;
+    const st = fs.lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_READ_BYTES) return void 0;
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function readTextFileSafe(rootDir, absPath) {
+  try {
+    const st = fs.lstatSync(absPath);
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    if (!isWithinRoot(rootDir, absPath)) return null;
+    const ext = path.extname(absPath).toLowerCase();
+    const isBinaryExtension = BINARY_EXTENSIONS.has(ext);
+    if (st.size > MAX_READ_BYTES || isBinaryExtension) {
+      const fd = fs.openSync(absPath, "r");
+      try {
+        const head = Buffer.alloc(Math.min(16, st.size));
+        fs.readSync(fd, head, 0, head.length, 0);
+        return {
+          relPath: path.relative(rootDir, absPath).replace(/\\/g, "/"),
+          absPath,
+          headBytes: head,
+          isBinaryExtension
+        };
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+    const buf = fs.readFileSync(absPath);
+    return {
+      relPath: path.relative(rootDir, absPath).replace(/\\/g, "/"),
+      absPath,
+      content: buf.toString("utf8"),
+      headBytes: buf.subarray(0, 16),
+      isBinaryExtension: false
+    };
+  } catch {
+    return null;
+  }
+}
+function walkFiles(rootDir, startDir) {
+  if (!fs.existsSync(startDir)) return [];
+  const out = [];
+  const stack = [startDir];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    let entries = [];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (SKIP_DIRS.has(entry.name)) continue;
+      const full = path.join(current, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile()) {
+        out.push(full);
+      }
+    }
+  }
+  return out.filter((p) => isWithinRoot(rootDir, p));
+}
+function extractReferencedScripts(hooksObj, baseDir, rootDir) {
+  const found = /* @__PURE__ */ new Map();
+  const commands = [];
+  for (const hookConfig of Object.values(hooksObj)) {
+    if (!hookConfig || typeof hookConfig !== "object") continue;
+    const hc = hookConfig;
+    for (const evKey of ["SessionStart", "PreInvocation", "PostInvocation", "Stop"]) {
+      const list = Array.isArray(hc[evKey]) ? hc[evKey] : [];
+      for (const h of list) {
+        if (h && typeof h === "object" && typeof h.command === "string") {
+          commands.push(h.command);
+        }
+      }
+    }
+    for (const evKey of ["PreToolUse", "PostToolUse"]) {
+      const groups = Array.isArray(hc[evKey]) ? hc[evKey] : [];
+      for (const g of groups) {
+        if (!g || typeof g !== "object") continue;
+        const hooks = Array.isArray(g.hooks) ? g.hooks : [];
+        for (const h of hooks) {
+          if (h && typeof h === "object" && typeof h.command === "string") {
+            commands.push(h.command);
+          }
+        }
+      }
+    }
+  }
+  for (const cmd of commands) {
+    const tokens = cmd.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
+    for (const rawTok of tokens) {
+      const tok = rawTok.replace(/^["']|["']$/g, "");
+      if (!/\.(mjs|cjs|js|ts|sh|ps1|py|bat|cmd)$/i.test(tok)) continue;
+      const candidate = path.resolve(baseDir, tok);
+      if (!isWithinRoot(rootDir, candidate)) continue;
+      if (!fs.existsSync(candidate)) continue;
+      const af = readTextFileSafe(rootDir, candidate);
+      if (af && !found.has(af.absPath)) {
+        found.set(af.absPath, af);
+      }
+    }
+  }
+  return [...found.values()];
+}
+function scanSingleRoot(rootDir, name, kind) {
+  const absRoot = path.resolve(rootDir);
+  const pluginJson = readJsonSafe(path.join(absRoot, "plugin.json")) ?? readJsonSafe(path.join(absRoot, ".antigravity-plugin", "plugin.json")) ?? readJsonSafe(path.join(absRoot, ".claude-plugin", "plugin.json"));
+  const packageJson = readJsonSafe(path.join(absRoot, "package.json"));
+  const hasLicense = fs.existsSync(path.join(absRoot, "LICENSE")) || fs.existsSync(path.join(absRoot, "LICENSE.md")) || fs.existsSync(path.join(absRoot, "LICENSE.txt"));
+  const hooksJsonFiles = [];
+  const mcpConfigFiles = [];
+  const ruleFiles = [];
+  const skillFiles = [];
+  const hookScriptsMap = /* @__PURE__ */ new Map();
+  const binaryFiles = [];
+  for (const relHook of ["hooks.json", path.join("hooks", "hooks.json")]) {
+    const p = path.join(absRoot, relHook);
+    if (fs.existsSync(p)) {
+      const af = readTextFileSafe(absRoot, p);
+      if (af) {
+        hooksJsonFiles.push(af);
+        const parsed = readJsonSafe(p);
+        if (parsed) {
+          for (const s of extractReferencedScripts(parsed, path.dirname(p), absRoot)) {
+            hookScriptsMap.set(s.absPath, s);
+          }
+        }
+      }
+    }
+  }
+  for (const relMcp of ["mcp_config.json", "mcp.json", ".mcp.json"]) {
+    const p = path.join(absRoot, relMcp);
+    if (fs.existsSync(p)) {
+      const af = readTextFileSafe(absRoot, p);
+      if (af) mcpConfigFiles.push(af);
+    }
+  }
+  for (const file of walkFiles(absRoot, path.join(absRoot, "rules"))) {
+    if (file.toLowerCase().endsWith(".md")) {
+      const af = readTextFileSafe(absRoot, file);
+      if (af) ruleFiles.push(af);
+    }
+  }
+  for (const file of walkFiles(absRoot, path.join(absRoot, "skills"))) {
+    if (path.basename(file).toUpperCase() === "SKILL.MD" || file.toLowerCase().endsWith(".md")) {
+      const af = readTextFileSafe(absRoot, file);
+      if (af) skillFiles.push(af);
+    }
+  }
+  for (const file of walkFiles(absRoot, absRoot)) {
+    const af = readTextFileSafe(absRoot, file);
+    if (!af) continue;
+    const head = af.headBytes;
+    const isMagicBinary = Boolean(head && head.length >= 4) && (head[0] === 127 && head[1] === 69 && head[2] === 76 && head[3] === 70 || head[0] === 77 && head[1] === 90 && af.isBinaryExtension);
+    if (af.isBinaryExtension || isMagicBinary) {
+      binaryFiles.push(af);
+    }
+  }
+  return {
+    name: typeof pluginJson?.name === "string" && pluginJson.name.trim() ? pluginJson.name : name,
+    kind,
+    rootDir: absRoot,
+    pluginJson,
+    packageJson,
+    hasLicense,
+    hooksJsonFiles,
+    mcpConfigFiles,
+    ruleFiles,
+    skillFiles,
+    hookScripts: [...hookScriptsMap.values()],
+    binaryFiles
+  };
+}
+function discoverAuditTargets(opts) {
+  if (opts.path) {
+    const p = path.resolve(opts.path);
+    return [scanSingleRoot(p, path.basename(p), "plugin")];
+  }
+  const targets = [];
+  const geminiCfg = path.join(opts.homeDir, ".gemini", "config");
+  const globalPluginsDir = path.join(geminiCfg, "plugins");
+  if (fs.existsSync(globalPluginsDir)) {
+    for (const entry of fs.readdirSync(globalPluginsDir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        targets.push(scanSingleRoot(path.join(globalPluginsDir, entry.name), entry.name, "plugin"));
+      }
+    }
+  }
+  const hasGlobalHooks = fs.existsSync(path.join(geminiCfg, "hooks.json"));
+  const hasGlobalMcp = fs.existsSync(path.join(geminiCfg, "mcp_config.json"));
+  if (hasGlobalHooks || hasGlobalMcp) {
+    const t = scanSingleRoot(geminiCfg, "global (~/.gemini/config)", "global-config");
+    t.hasLicense = true;
+    t.pluginJson = { name: "global (~/.gemini/config)", repository: "local" };
+    targets.push(t);
+  }
+  if (opts.workspacePath) {
+    const wsAgents = path.join(path.resolve(opts.workspacePath), ".agents");
+    if (fs.existsSync(wsAgents)) {
+      const wsPlugins = path.join(wsAgents, "plugins");
+      if (fs.existsSync(wsPlugins)) {
+        for (const entry of fs.readdirSync(wsPlugins, { withFileTypes: true })) {
+          if (entry.isDirectory()) {
+            targets.push(scanSingleRoot(path.join(wsPlugins, entry.name), entry.name, "plugin"));
+          }
+        }
+      }
+      const wsTarget = scanSingleRoot(wsAgents, "workspace (.agents)", "workspace-config");
+      wsTarget.hasLicense = true;
+      wsTarget.pluginJson = { name: "workspace (.agents)", repository: "local" };
+      if (wsTarget.hooksJsonFiles.length > 0 || wsTarget.mcpConfigFiles.length > 0 || wsTarget.ruleFiles.length > 0 || wsTarget.skillFiles.length > 0) {
+        targets.push(wsTarget);
+      }
+    }
+  }
+  return targets;
+}
 
 // src/config.ts
-import fs from "node:fs";
+import fs2 from "node:fs";
 import os from "node:os";
-import path from "node:path";
+import path2 from "node:path";
 var DEFAULT_CONFIG = {
   mode: "enforce",
   passDecision: "ask",
@@ -32,13 +535,13 @@ function resolveHomeDir(env = process.env) {
 }
 function resolveDataDir(env = process.env, homeDir = resolveHomeDir(env)) {
   const custom = env.PLUGIN_DATA?.trim();
-  if (custom) return path.resolve(custom);
-  return path.join(homeDir, ".agy-guard");
+  if (custom) return path2.resolve(custom);
+  return path2.join(homeDir, ".agy-guard");
 }
 function readJsonObjectSafe(filePath) {
   try {
-    if (!fs.existsSync(filePath)) return null;
-    const raw = fs.readFileSync(filePath, "utf8");
+    if (!fs2.existsSync(filePath)) return null;
+    const raw = fs2.readFileSync(filePath, "utf8");
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       return parsed;
@@ -90,14 +593,14 @@ function loadConfig(workspacePaths, dataDir) {
     allowRules: [],
     snapshot: { ...DEFAULT_CONFIG.snapshot }
   };
-  const globalCfgPath = path.join(dataDir, "config.json");
+  const globalCfgPath = path2.join(dataDir, "config.json");
   const globalPatch = readJsonObjectSafe(globalCfgPath);
   if (globalPatch) {
     config = mergeConfig(config, globalPatch);
   }
   for (const ws of workspacePaths) {
     if (!ws) continue;
-    const wsCfgPath = path.join(ws, ".agents", "agy-guard.json");
+    const wsCfgPath = path2.join(ws, ".agents", "agy-guard.json");
     const wsPatch = readJsonObjectSafe(wsCfgPath);
     if (wsPatch) {
       config = mergeConfig(config, wsPatch);
@@ -106,8 +609,44 @@ function loadConfig(workspacePaths, dataDir) {
   return config;
 }
 
+// src/audit/index.ts
+function runAudit(opts) {
+  const targets = discoverAuditTargets(opts);
+  const results = targets.map((t) => auditTarget(t));
+  const totalFindings = results.reduce((sum, r) => sum + r.findings.length, 0);
+  return {
+    scannedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    targets: results,
+    totalFindings
+  };
+}
+function handleAuditCli(args, opts) {
+  const pathIdx = args.indexOf("--path");
+  const targetPath = pathIdx !== -1 && pathIdx + 1 < args.length ? args[pathIdx + 1] : void 0;
+  const failIdx = args.indexOf("--fail-on");
+  const rawFailOn = failIdx !== -1 && failIdx + 1 < args.length ? args[failIdx + 1] : void 0;
+  const failOn = parseSeverity(rawFailOn);
+  if (rawFailOn && !failOn) {
+    return {
+      exitCode: 1,
+      stdout: "",
+      stderr: `Invalid --fail-on severity "${rawFailOn}". Expected: critical, high, medium, low, info.
+`
+    };
+  }
+  const format = args.includes("--json") ? "json" : args.includes("--md") ? "md" : "table";
+  const env = opts.env ?? process.env;
+  const homeDir = opts.homeDir ?? resolveHomeDir(env);
+  const workspacePath = opts.cwd ? path3.resolve(opts.cwd) : process.cwd();
+  const report = runAudit({ path: targetPath, workspacePath, homeDir });
+  const useColor = format === "table" && Boolean(process.stdout.isTTY);
+  const stdout = formatAuditReport(report, format, useColor);
+  const failed = meetsFailThreshold(report, failOn);
+  return { exitCode: failed ? 2 : 0, stdout, stderr: "" };
+}
+
 // src/guard/paths.ts
-import path2 from "node:path";
+import path4 from "node:path";
 var SAFE_ENV_SUFFIXES = /* @__PURE__ */ new Set([
   ".env.example",
   ".env.sample",
@@ -153,7 +692,7 @@ function inferPlatform(ctx) {
   return process.platform === "win32" ? "win32" : "posix";
 }
 function getPathApi(platform) {
-  return platform === "win32" ? path2.win32 : path2.posix;
+  return platform === "win32" ? path4.win32 : path4.posix;
 }
 function normalizeForCompare(p, platform) {
   const api = getPathApi(platform);
@@ -835,12 +1374,12 @@ function formatDecisionReason(match, config, env = process.env) {
 
 // src/snapshot/store.ts
 import crypto from "node:crypto";
-import fs3 from "node:fs";
-import path4 from "node:path";
+import fs4 from "node:fs";
+import path6 from "node:path";
 
 // src/log.ts
-import fs2 from "node:fs";
-import path3 from "node:path";
+import fs3 from "node:fs";
+import path5 from "node:path";
 var MAX_LOG_BYTES = 5 * 1024 * 1024;
 var MAX_COMMAND_CHARS = 500;
 function redactSecrets(input) {
@@ -853,18 +1392,18 @@ function sanitizeCommandForLog(command) {
 }
 function appendLog(dataDir, entry) {
   try {
-    const logDir = path3.join(dataDir, "logs");
-    fs2.mkdirSync(logDir, { recursive: true });
-    const logFile = path3.join(logDir, "guard.jsonl");
+    const logDir = path5.join(dataDir, "logs");
+    fs3.mkdirSync(logDir, { recursive: true });
+    const logFile = path5.join(logDir, "guard.jsonl");
     try {
-      const stat = fs2.statSync(logFile);
+      const stat = fs3.statSync(logFile);
       if (stat.size >= MAX_LOG_BYTES) {
         const rotated = `${logFile}.1`;
         try {
-          fs2.rmSync(rotated, { force: true });
+          fs3.rmSync(rotated, { force: true });
         } catch {
         }
-        fs2.renameSync(logFile, rotated);
+        fs3.renameSync(logFile, rotated);
       }
     } catch {
     }
@@ -873,7 +1412,7 @@ function appendLog(dataDir, entry) {
       command: sanitizeCommandForLog(entry.command),
       error: entry.error ? redactSecrets(entry.error).slice(0, MAX_COMMAND_CHARS) : void 0
     };
-    fs2.appendFileSync(logFile, `${JSON.stringify(sanitized)}
+    fs3.appendFileSync(logFile, `${JSON.stringify(sanitized)}
 `, "utf8");
   } catch {
   }
@@ -904,22 +1443,22 @@ function getWorkspaceKey(workspaceRoot) {
   return crypto.createHash("sha1").update(norm).digest("hex").slice(0, 16);
 }
 function getSnapshotsRoot(dataDir) {
-  return path4.join(dataDir, "snapshots");
+  return path6.join(dataDir, "snapshots");
 }
 function getBlobsRoot(dataDir) {
-  return path4.join(getSnapshotsRoot(dataDir), "blobs");
+  return path6.join(getSnapshotsRoot(dataDir), "blobs");
 }
 function getBlobPath(dataDir, sha256) {
-  return path4.join(getBlobsRoot(dataDir), sha256.slice(0, 2), sha256);
+  return path6.join(getBlobsRoot(dataDir), sha256.slice(0, 2), sha256);
 }
 function toPosixRel(wsRoot, absPath) {
-  return path4.relative(wsRoot, absPath).replace(/\\/g, "/");
+  return path6.relative(wsRoot, absPath).replace(/\\/g, "/");
 }
 function isSafeRelativeChild(wsRoot, rel) {
-  if (!rel || path4.isAbsolute(rel)) return null;
-  const resolved = path4.resolve(wsRoot, rel);
-  const back = path4.relative(wsRoot, resolved);
-  if (!back || back === ".." || back.startsWith(`..${path4.sep}`) || path4.isAbsolute(back)) {
+  if (!rel || path6.isAbsolute(rel)) return null;
+  const resolved = path6.resolve(wsRoot, rel);
+  const back = path6.relative(wsRoot, resolved);
+  if (!back || back === ".." || back.startsWith(`..${path6.sep}`) || path6.isAbsolute(back)) {
     return null;
   }
   return resolved;
@@ -947,7 +1486,7 @@ function extractCommandTargets(commandLine, ctx) {
           if (p === "--" || p === ".") continue;
           if (isInsideWorkspace(p, ctx)) {
             const resolved = resolveTargetPath(p, ctx);
-            if (fs3.existsSync(resolved)) targets.push(resolved);
+            if (fs4.existsSync(resolved)) targets.push(resolved);
           }
         }
       }
@@ -959,7 +1498,7 @@ function collectFilesFromTarget(absTarget, wsRoot, maxFileBytes, collected, stat
   if (state.skippedReason) return;
   let lstat = null;
   try {
-    lstat = fs3.lstatSync(absTarget);
+    lstat = fs4.lstatSync(absTarget);
   } catch {
     const rel2 = toPosixRel(wsRoot, absTarget);
     if (rel2 && !rel2.startsWith("..")) {
@@ -968,18 +1507,18 @@ function collectFilesFromTarget(absTarget, wsRoot, maxFileBytes, collected, stat
     return;
   }
   if (lstat.isSymbolicLink()) return;
-  const baseName = path4.basename(absTarget);
+  const baseName = path6.basename(absTarget);
   if (lstat.isDirectory()) {
     if (EXCLUDED_DIRS.has(baseName)) return;
     let entries = [];
     try {
-      entries = fs3.readdirSync(absTarget, { withFileTypes: true });
+      entries = fs4.readdirSync(absTarget, { withFileTypes: true });
     } catch {
       return;
     }
     for (const entry of entries) {
       collectFilesFromTarget(
-        path4.join(absTarget, entry.name),
+        path6.join(absTarget, entry.name),
         wsRoot,
         maxFileBytes,
         collected,
@@ -1002,19 +1541,19 @@ function collectFilesFromTarget(absTarget, wsRoot, maxFileBytes, collected, stat
     state.skippedReason = `snapshot exceeds maxSnapshotBytes (${state.maxSnapshotBytes})`;
     return;
   }
-  const bytes = fs3.readFileSync(absTarget);
+  const bytes = fs4.readFileSync(absTarget);
   state.totalBytes += bytes.length;
   collected.set(rel, { absPath: absTarget, existed: true, bytes, size: bytes.length });
 }
 function getDirectorySizeBytes(dir) {
-  if (!fs3.existsSync(dir)) return 0;
+  if (!fs4.existsSync(dir)) return 0;
   let total = 0;
-  for (const entry of fs3.readdirSync(dir, { withFileTypes: true })) {
-    const full = path4.join(dir, entry.name);
+  for (const entry of fs4.readdirSync(dir, { withFileTypes: true })) {
+    const full = path6.join(dir, entry.name);
     if (entry.isDirectory()) {
       total += getDirectorySizeBytes(full);
     } else if (entry.isFile()) {
-      total += fs3.statSync(full).size;
+      total += fs4.statSync(full).size;
     }
   }
   return total;
@@ -1024,14 +1563,14 @@ function makeSnapshotId(wsBucketDir, stepIdx) {
   const base = `${stamp}_${stepIdx ?? 0}`;
   let candidate = base;
   let n = 1;
-  while (fs3.existsSync(path4.join(wsBucketDir, candidate))) {
+  while (fs4.existsSync(path6.join(wsBucketDir, candidate))) {
     candidate = `${base}_${n++}`;
   }
   return candidate;
 }
 function capturePreToolSnapshot(input) {
   if (!input.config.snapshot.enabled) return void 0;
-  const wsRoot = path4.resolve(input.ctx.workspacePaths[0] ?? input.ctx.cwd);
+  const wsRoot = path6.resolve(input.ctx.workspacePaths[0] ?? input.ctx.cwd);
   const rawTargets = [];
   if (input.toolName === "run_command" && input.commandLine) {
     rawTargets.push(...extractCommandTargets(input.commandLine, input.ctx));
@@ -1083,11 +1622,11 @@ function capturePreToolSnapshot(input) {
     }
   }
   const wsKey = getWorkspaceKey(wsRoot);
-  const wsBucketDir = path4.join(getSnapshotsRoot(input.dataDir), wsKey);
-  fs3.mkdirSync(wsBucketDir, { recursive: true });
+  const wsBucketDir = path6.join(getSnapshotsRoot(input.dataDir), wsKey);
+  fs4.mkdirSync(wsBucketDir, { recursive: true });
   const id = makeSnapshotId(wsBucketDir, input.stepIdx);
-  const snapDir = path4.join(wsBucketDir, id);
-  fs3.mkdirSync(snapDir, { recursive: true });
+  const snapDir = path6.join(wsBucketDir, id);
+  fs4.mkdirSync(snapDir, { recursive: true });
   const entries = [];
   for (const [rel, item] of collected.entries()) {
     if (!item.existed || !item.bytes) {
@@ -1096,9 +1635,9 @@ function capturePreToolSnapshot(input) {
     }
     const sha256 = crypto.createHash("sha256").update(item.bytes).digest("hex");
     const blobPath = getBlobPath(input.dataDir, sha256);
-    fs3.mkdirSync(path4.dirname(blobPath), { recursive: true });
-    if (!fs3.existsSync(blobPath)) {
-      fs3.writeFileSync(blobPath, item.bytes);
+    fs4.mkdirSync(path6.dirname(blobPath), { recursive: true });
+    if (!fs4.existsSync(blobPath)) {
+      fs4.writeFileSync(blobPath, item.bytes);
     }
     entries.push({ rel, sha256, size: item.size, existed: true });
   }
@@ -1111,22 +1650,22 @@ function capturePreToolSnapshot(input) {
     command: input.commandLine,
     files: entries
   };
-  fs3.writeFileSync(path4.join(snapDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}
+  fs4.writeFileSync(path6.join(snapDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}
 `, "utf8");
   return id;
 }
 function listSnapshots(workspaceRoot, dataDir) {
-  const wsKey = getWorkspaceKey(path4.resolve(workspaceRoot));
-  const wsBucketDir = path4.join(getSnapshotsRoot(dataDir), wsKey);
-  if (!fs3.existsSync(wsBucketDir)) return [];
+  const wsKey = getWorkspaceKey(path6.resolve(workspaceRoot));
+  const wsBucketDir = path6.join(getSnapshotsRoot(dataDir), wsKey);
+  if (!fs4.existsSync(wsBucketDir)) return [];
   const out = [];
-  for (const entry of fs3.readdirSync(wsBucketDir, { withFileTypes: true })) {
+  for (const entry of fs4.readdirSync(wsBucketDir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
-    const snapDir = path4.join(wsBucketDir, entry.name);
-    const manifestPath = path4.join(snapDir, "manifest.json");
-    if (!fs3.existsSync(manifestPath)) continue;
+    const snapDir = path6.join(wsBucketDir, entry.name);
+    const manifestPath = path6.join(snapDir, "manifest.json");
+    if (!fs4.existsSync(manifestPath)) continue;
     try {
-      const parsed = JSON.parse(fs3.readFileSync(manifestPath, "utf8"));
+      const parsed = JSON.parse(fs4.readFileSync(manifestPath, "utf8"));
       out.push({ ...parsed, dirPath: snapDir });
     } catch {
     }
@@ -1149,7 +1688,7 @@ function isProbablyBinary(buf) {
   return false;
 }
 function diffSnapshot(workspaceRoot, dataDir, snapshotId) {
-  const wsRoot = path4.resolve(workspaceRoot);
+  const wsRoot = path6.resolve(workspaceRoot);
   const snap = findSnapshot(wsRoot, dataDir, snapshotId);
   const sections = [];
   for (const entry of snap.files) {
@@ -1158,12 +1697,12 @@ function diffSnapshot(workspaceRoot, dataDir, snapshotId) {
     let beforeBuf = null;
     if (entry.existed && entry.sha256) {
       const blobPath = getBlobPath(dataDir, entry.sha256);
-      if (fs3.existsSync(blobPath)) {
-        beforeBuf = fs3.readFileSync(blobPath);
+      if (fs4.existsSync(blobPath)) {
+        beforeBuf = fs4.readFileSync(blobPath);
       }
     }
-    const afterExists = fs3.existsSync(absTarget) && fs3.statSync(absTarget).isFile();
-    const afterBuf = afterExists ? fs3.readFileSync(absTarget) : null;
+    const afterExists = fs4.existsSync(absTarget) && fs4.statSync(absTarget).isFile();
+    const afterBuf = afterExists ? fs4.readFileSync(absTarget) : null;
     if (beforeBuf && afterBuf && beforeBuf.equals(afterBuf)) {
       continue;
     }
@@ -1193,7 +1732,7 @@ function diffSnapshot(workspaceRoot, dataDir, snapshotId) {
   return sections.length > 0 ? sections.join("\n") : "No differences between snapshot and current workspace.";
 }
 function restoreSnapshot(workspaceRoot, dataDir, snapshotId, opts = {}) {
-  const wsRoot = path4.resolve(workspaceRoot);
+  const wsRoot = path6.resolve(workspaceRoot);
   const snap = findSnapshot(wsRoot, dataDir, snapshotId);
   const selected = opts.file ? snap.files.filter((f) => f.rel === opts.file.replace(/\\/g, "/")) : snap.files;
   const restored = [];
@@ -1206,7 +1745,7 @@ function restoreSnapshot(workspaceRoot, dataDir, snapshotId, opts = {}) {
   if (!opts.dryRun) {
     preRestoreSnapshotId = capturePreToolSnapshot({
       toolName: "agy-guard-restore",
-      fileTargets: selected.map((f) => path4.resolve(wsRoot, f.rel)),
+      fileTargets: selected.map((f) => path6.resolve(wsRoot, f.rel)),
       ctx: { cwd: wsRoot, workspacePaths: [wsRoot], homeDir: wsRoot },
       config: {
         mode: "enforce",
@@ -1233,9 +1772,9 @@ function restoreSnapshot(workspaceRoot, dataDir, snapshotId, opts = {}) {
       continue;
     }
     if (!entry.existed) {
-      if (fs3.existsSync(absTarget)) {
+      if (fs4.existsSync(absTarget)) {
         if (!opts.dryRun) {
-          fs3.rmSync(absTarget, { force: true });
+          fs4.rmSync(absTarget, { force: true });
         }
         deleted.push(entry.rel);
       } else {
@@ -1248,13 +1787,13 @@ function restoreSnapshot(workspaceRoot, dataDir, snapshotId, opts = {}) {
       continue;
     }
     const blobPath = getBlobPath(dataDir, entry.sha256);
-    if (!fs3.existsSync(blobPath)) {
+    if (!fs4.existsSync(blobPath)) {
       skipped.push(entry.rel);
       continue;
     }
     if (!opts.dryRun) {
-      fs3.mkdirSync(path4.dirname(absTarget), { recursive: true });
-      fs3.copyFileSync(blobPath, absTarget);
+      fs4.mkdirSync(path6.dirname(absTarget), { recursive: true });
+      fs4.copyFileSync(blobPath, absTarget);
     }
     restored.push(entry.rel);
   }
@@ -1269,21 +1808,21 @@ function restoreSnapshot(workspaceRoot, dataDir, snapshotId, opts = {}) {
 }
 function gcSnapshots(dataDir, config) {
   const snapsRoot = getSnapshotsRoot(dataDir);
-  if (!fs3.existsSync(snapsRoot)) return { removedSnapshots: 0, removedBlobs: 0 };
+  if (!fs4.existsSync(snapsRoot)) return { removedSnapshots: 0, removedBlobs: 0 };
   const cutoffMs = Date.now() - config.snapshot.retentionDays * 24 * 60 * 60 * 1e3;
   const allSnaps = [];
   let removedSnapshots = 0;
-  for (const bucket of fs3.readdirSync(snapsRoot, { withFileTypes: true })) {
+  for (const bucket of fs4.readdirSync(snapsRoot, { withFileTypes: true })) {
     if (!bucket.isDirectory() || bucket.name === "blobs") continue;
-    const bucketPath = path4.join(snapsRoot, bucket.name);
-    for (const snapEntry of fs3.readdirSync(bucketPath, { withFileTypes: true })) {
+    const bucketPath = path6.join(snapsRoot, bucket.name);
+    for (const snapEntry of fs4.readdirSync(bucketPath, { withFileTypes: true })) {
       if (!snapEntry.isDirectory()) continue;
-      const snapDir = path4.join(bucketPath, snapEntry.name);
-      const manifestPath = path4.join(snapDir, "manifest.json");
+      const snapDir = path6.join(bucketPath, snapEntry.name);
+      const manifestPath = path6.join(snapDir, "manifest.json");
       let createdMs = 0;
       const refs = /* @__PURE__ */ new Set();
       try {
-        const m = JSON.parse(fs3.readFileSync(manifestPath, "utf8"));
+        const m = JSON.parse(fs4.readFileSync(manifestPath, "utf8"));
         createdMs = Date.parse(m.createdAt) || 0;
         for (const f of m.files) {
           if (f.sha256) refs.add(f.sha256);
@@ -1292,7 +1831,7 @@ function gcSnapshots(dataDir, config) {
         createdMs = 0;
       }
       if (createdMs < cutoffMs) {
-        fs3.rmSync(snapDir, { recursive: true, force: true });
+        fs4.rmSync(snapDir, { recursive: true, force: true });
         removedSnapshots++;
       } else {
         allSnaps.push({ dirPath: snapDir, createdMs, refs });
@@ -1304,7 +1843,7 @@ function gcSnapshots(dataDir, config) {
     allSnaps.sort((a, b) => a.createdMs - b.createdMs);
     while (allSnaps.length > 0 && getDirectorySizeBytes(blobsRoot) > config.snapshot.maxTotalBytes) {
       const oldest = allSnaps.shift();
-      fs3.rmSync(oldest.dirPath, { recursive: true, force: true });
+      fs4.rmSync(oldest.dirPath, { recursive: true, force: true });
       removedSnapshots++;
     }
   }
@@ -1313,13 +1852,13 @@ function gcSnapshots(dataDir, config) {
     for (const r of s.refs) activeRefs.add(r);
   }
   let removedBlobs = 0;
-  if (fs3.existsSync(blobsRoot)) {
-    for (const shard of fs3.readdirSync(blobsRoot, { withFileTypes: true })) {
+  if (fs4.existsSync(blobsRoot)) {
+    for (const shard of fs4.readdirSync(blobsRoot, { withFileTypes: true })) {
       if (!shard.isDirectory()) continue;
-      const shardDir = path4.join(blobsRoot, shard.name);
-      for (const blob of fs3.readdirSync(shardDir, { withFileTypes: true })) {
+      const shardDir = path6.join(blobsRoot, shard.name);
+      for (const blob of fs4.readdirSync(shardDir, { withFileTypes: true })) {
         if (blob.isFile() && !activeRefs.has(blob.name)) {
-          fs3.rmSync(path4.join(shardDir, blob.name), { force: true });
+          fs4.rmSync(path6.join(shardDir, blob.name), { force: true });
           removedBlobs++;
         }
       }
@@ -1358,7 +1897,7 @@ function runCli(argv, opts = {}) {
   const env = opts.env ?? process.env;
   const homeDir = opts.homeDir ?? resolveHomeDir(env);
   const dataDir = opts.dataDir ?? resolveDataDir(env, homeDir);
-  const cwd = path5.resolve(opts.cwd ?? process.cwd());
+  const cwd = path7.resolve(opts.cwd ?? process.cwd());
   const cmd = argv[0];
   if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
     return { exitCode: 0, stdout: `${formatHelp()}
@@ -1396,7 +1935,7 @@ function runCli(argv, opts = {}) {
     return { exitCode: match ? 2 : 0, stdout, stderr: "" };
   }
   if (cmd === "snapshots") {
-    const ws = path5.resolve(getFlagValue(rest, "--workspace") ?? cwd);
+    const ws = path7.resolve(getFlagValue(rest, "--workspace") ?? cwd);
     const snaps = listSnapshots(ws, dataDir);
     if (jsonMode) {
       return { exitCode: 0, stdout: `${JSON.stringify(snaps, null, 2)}
@@ -1417,7 +1956,7 @@ function runCli(argv, opts = {}) {
     if (!id) {
       return { exitCode: 1, stdout: "", stderr: "Usage: agy-guard diff <id> [--workspace <dir>]\n" };
     }
-    const ws = path5.resolve(getFlagValue(rest, "--workspace") ?? cwd);
+    const ws = path7.resolve(getFlagValue(rest, "--workspace") ?? cwd);
     try {
       const diff = diffSnapshot(ws, dataDir, id);
       return { exitCode: 0, stdout: `${diff}
@@ -1441,7 +1980,7 @@ function runCli(argv, opts = {}) {
         stderr: "Refusing to overwrite workspace without --yes (preview first with --dry-run).\n"
       };
     }
-    const ws = path5.resolve(getFlagValue(rest, "--workspace") ?? cwd);
+    const ws = path7.resolve(getFlagValue(rest, "--workspace") ?? cwd);
     const file = getFlagValue(rest, "--file");
     try {
       const res2 = restoreSnapshot(ws, dataDir, id, { file, dryRun });
@@ -1453,10 +1992,8 @@ function runCli(argv, opts = {}) {
     }
   }
   if (cmd === "audit") {
-    if (!registeredAuditHandler) {
-      return { exitCode: 1, stdout: "", stderr: "Audit module not initialized.\n" };
-    }
-    return registeredAuditHandler(rest, { cwd, dataDir, homeDir, env });
+    const handler = registeredAuditHandler ?? handleAuditCli;
+    return handler(rest, { cwd, dataDir, homeDir, env });
   }
   return { exitCode: 1, stdout: "", stderr: `Unknown command "${cmd}". Run "agy-guard --help".
 ` };
