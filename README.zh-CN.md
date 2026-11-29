@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="./assets/logo.svg" width="72" height="72" alt="agy-guard logo" />
+
 # agy-guard
 
 **专为 Google Antigravity 打造的本地安全护栏 —— 运行时防误删拦截、写前自动快照回滚、纯离线插件安全审计。**
@@ -9,6 +11,10 @@
 [![CI](https://github.com/q18270781127-ai/agy-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/q18270781127-ai/agy-guard/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/q18270781127-ai/agy-guard/actions/workflows/codeql.yml/badge.svg)](https://github.com/q18270781127-ai/agy-guard/actions/workflows/codeql.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
+<p align="center">
+  <img src="./assets/demo.svg" width="840" alt="agy-guard 终端交互动态演示" />
+</p>
 
 </div>
 

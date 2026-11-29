@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="agy-guard shield logo">
+  <defs>
+    <linearGradient id="shieldBg" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="emeraldEdge" x1="20" y1="12" x2="108" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+  <!-- Shield body with ~10% outer margin -->
+  <path
+    d="M64 14 L106 29 V61 C106 87 88 106 64 114 C40 106 22 87 22 61 V29 Z"
+    fill="url(#shieldBg)"
+    stroke="url(#emeraldEdge)"
+    stroke-width="6"
+    stroke-linejoin="round"
+  />
+  <!-- Terminal prompt ">_" -->
+  <path
+    d="M40 50 L52 59 L40 68"
+    fill="none"
+    stroke="#94a3b8"
+    stroke-width="5.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <line
+    x1="56"
+    y1="68"
+    x2="68"
+    y2="68"
+    stroke="#94a3b8"
+    stroke-width="5.5"
+    stroke-linecap="round"
+  />
+  <!-- Guard checkmark accent -->
+  <path
+    d="M72 62 L81 71 L95 49"
+    fill="none"
+    stroke="#34d399"
+    stroke-width="6"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

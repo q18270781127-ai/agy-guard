@@ -36,6 +36,7 @@
     "docs/*.md",
     "README.md",
     "README.zh-CN.md",
+    "assets/*.svg",
     "SECURITY.md",
     "CHANGELOG.md",
     "LICENSE"

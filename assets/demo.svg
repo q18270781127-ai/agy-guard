@@ -1,0 +1,193 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 460" width="860" height="460" role="img" aria-label="agy-guard animated terminal walkthrough">
+  <style>
+    .mono {
+      font-family: 'JetBrains Mono', 'Cascadia Code', 'SFMono-Regular', Menlo, Consolas, monospace;
+      font-size: 13.5px;
+    }
+    .ui {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+    }
+    .cmd { fill: #e6edf3; font-weight: 600; }
+    .prompt { fill: #3fb950; font-weight: 700; }
+    .muted { fill: #8b949e; }
+    .red { fill: #ff7b72; }
+    .red-bold { fill: #ff7b72; font-weight: 700; }
+    .amber { fill: #d29922; font-weight: 700; }
+    .green { fill: #3fb950; }
+    .green-bold { fill: #3fb950; font-weight: 700; }
+    .cyan { fill: #58a6ff; }
+    .cyan-bold { fill: #79c0ff; font-weight: 700; }
+
+    @keyframes scene1 {
+      0%, 22% { opacity: 1; }
+      25%, 97% { opacity: 0; }
+      100% { opacity: 1; }
+    }
+    @keyframes scene2 {
+      0%, 22% { opacity: 0; }
+      25%, 47% { opacity: 1; }
+      50%, 100% { opacity: 0; }
+    }
+    @keyframes scene3 {
+      0%, 47% { opacity: 0; }
+      50%, 72% { opacity: 1; }
+      75%, 100% { opacity: 0; }
+    }
+    @keyframes scene4 {
+      0%, 72% { opacity: 0; }
+      75%, 97% { opacity: 1; }
+      100% { opacity: 0; }
+    }
+
+    @keyframes pill1 {
+      0%, 22% { fill: #1f6feb; stroke: #58a6ff; }
+      25%, 97% { fill: #161b22; stroke: #30363d; }
+      100% { fill: #1f6feb; stroke: #58a6ff; }
+    }
+    @keyframes pill2 {
+      0%, 22% { fill: #161b22; stroke: #30363d; }
+      25%, 47% { fill: #1f6feb; stroke: #58a6ff; }
+      50%, 100% { fill: #161b22; stroke: #30363d; }
+    }
+    @keyframes pill3 {
+      0%, 47% { fill: #161b22; stroke: #30363d; }
+      50%, 72% { fill: #1f6feb; stroke: #58a6ff; }
+      75%, 100% { fill: #161b22; stroke: #30363d; }
+    }
+    @keyframes pill4 {
+      0%, 72% { fill: #161b22; stroke: #30363d; }
+      75%, 97% { fill: #1f6feb; stroke: #58a6ff; }
+      100% { fill: #161b22; stroke: #30363d; }
+    }
+
+    @keyframes progressSweep {
+      0% { width: 0px; }
+      98% { width: 820px; }
+      100% { width: 820px; }
+    }
+
+    @keyframes cursorBlink {
+      0%, 49% { opacity: 1; }
+      50%, 100% { opacity: 0; }
+    }
+
+    .s1 { animation: scene1 20s infinite; }
+    .s2 { animation: scene2 20s infinite; }
+    .s3 { animation: scene3 20s infinite; }
+    .s4 { animation: scene4 20s infinite; }
+    .p1 { animation: pill1 20s infinite; }
+    .p2 { animation: pill2 20s infinite; }
+    .p3 { animation: pill3 20s infinite; }
+    .p4 { animation: pill4 20s infinite; }
+    .bar { animation: progressSweep 20s linear infinite; }
+    .cursor { animation: cursorBlink 1s infinite; }
+  </style>
+
+  <!-- Outer Terminal Window -->
+  <rect x="4" y="4" width="852" height="452" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+
+  <!-- Title Bar -->
+  <path d="M4 16 C4 9.37 9.37 4 16 4 H844 C850.63 4 856 9.37 856 16 V42 H4 Z" fill="#161b22"/>
+  <line x1="4" y1="42" x2="856" y2="42" stroke="#30363d" stroke-width="1"/>
+  <circle cx="26" cy="23" r="6" fill="#ff5f56"/>
+  <circle cx="46" cy="23" r="6" fill="#ffbd2e"/>
+  <circle cx="66" cy="23" r="6" fill="#27c93f"/>
+  <text x="430" y="27" text-anchor="middle" class="ui" font-size="12.5" font-weight="600" fill="#8b949e">agy-guard — Google Antigravity Safety Net (v0.1.0)</text>
+
+  <!-- Step Indicator Pills -->
+  <g transform="translate(20, 56)">
+    <rect x="0" y="0" width="194" height="28" rx="6" stroke-width="1" class="p1"/>
+    <text x="97" y="18.5" text-anchor="middle" class="ui" font-size="12" font-weight="600" fill="#e6edf3">1. Runtime Guard (PreToolUse)</text>
+
+    <rect x="208" y="0" width="194" height="28" rx="6" stroke-width="1" class="p2"/>
+    <text x="305" y="18.5" text-anchor="middle" class="ui" font-size="12" font-weight="600" fill="#e6edf3">2. Offline Plugin Audit</text>
+
+    <rect x="416" y="0" width="194" height="28" rx="6" stroke-width="1" class="p3"/>
+    <text x="513" y="18.5" text-anchor="middle" class="ui" font-size="12" font-weight="600" fill="#e6edf3">3. Snapshot &amp; Unified Diff</text>
+
+    <rect x="624" y="0" width="196" height="28" rx="6" stroke-width="1" class="p4"/>
+    <text x="722" y="18.5" text-anchor="middle" class="ui" font-size="12" font-weight="600" fill="#e6edf3">4. Safe CLI Restore</text>
+  </g>
+
+  <!-- Subtle 20s Progress Track -->
+  <rect x="20" y="92" width="820" height="2" rx="1" fill="#21262d"/>
+  <rect x="20" y="92" width="0" height="2" rx="1" fill="#3fb950" class="bar"/>
+
+  <!-- SCENE 1: Runtime Guard -->
+  <g class="s1 mono" transform="translate(26, 124)">
+    <text x="0" y="0"><tspan class="prompt">$ </tspan><tspan class="cmd">agy-guard check "rm -rf /"</tspan></text>
+    <rect x="0" y="14" width="808" height="68" rx="6" fill="#2b1418" stroke="#f85149" stroke-opacity="0.45"/>
+    <text x="14" y="37" class="red-bold">DENY [G001]</text>
+    <text x="14" y="59" class="red">[agy-guard][Rule G001] Catastrophic recursive delete targeting critical/root path "/".</text>
+    <text x="14" y="75" class="muted">Override hint: add "G001" to allowRules or a matching prefix to allowCommands.</text>
+
+    <text x="0" y="118"><tspan class="prompt">$ </tspan><tspan class="cmd">agy-guard check "git reset --hard HEAD~1"</tspan></text>
+    <rect x="0" y="132" width="808" height="66" rx="6" fill="#261d0e" stroke="#d29922" stroke-opacity="0.45"/>
+    <text x="14" y="155" class="amber">FORCE_ASK [G101]</text>
+    <text x="14" y="177" fill="#e3b341">[agy-guard][Rule G101] Destructive Git operation (git reset --hard discards changes).</text>
+
+    <text x="0" y="232"><tspan class="prompt">$ </tspan><tspan class="cmd">agy-guard check "npm test"</tspan></text>
+    <text x="0" y="256" class="green">OK (ask)  — non-flagged command preserves Antigravity native Always Allow prompt</text>
+    <rect x="646" y="244" width="8" height="15" fill="#e6edf3" class="cursor"/>
+  </g>
+
+  <!-- SCENE 2: Offline Plugin Audit -->
+  <g class="s2 mono" transform="translate(26, 124)">
+    <text x="0" y="0"><tspan class="prompt">$ </tspan><tspan class="cmd">agy-guard audit</tspan></text>
+    <text x="0" y="26" class="muted">agy-guard offline audit (3 target(s), 2 finding(s)) — read-only static scan</text>
+
+    <text x="0" y="62"><tspan class="green-bold">[A 100/100]</tspan><tspan class="cmd"> agy-guard</tspan><tspan class="muted"> (~/.gemini/config/plugins/agy-guard)</tspan></text>
+    <text x="18" y="84" class="green">- Clean (0 findings)</text>
+
+    <text x="0" y="118"><tspan class="green-bold">[A 100/100]</tspan><tspan class="cmd"> agy-fast</tspan><tspan class="muted"> (~/.gemini/config/plugins/agy-fast)</tspan></text>
+    <text x="18" y="140" class="green">- Clean (0 findings)</text>
+
+    <rect x="0" y="160" width="808" height="84" rx="6" fill="#2b1418" stroke="#f85149" stroke-opacity="0.45"/>
+    <text x="14" y="184"><tspan class="red-bold">[F 35/100]</tspan><tspan class="cmd"> untrusted-mcp</tspan><tspan class="muted"> (~/.gemini/config/plugins/untrusted-mcp)</tspan></text>
+    <text x="26" y="208" class="red">- CRITICAL A001 (hooks.json): Hook downloads and executes remote payload</text>
+    <text x="26" y="230" class="red">- HIGH A005 (mcp_config.json): Hardcoded secret token (GitHub PAT) detected</text>
+
+    <text x="0" y="272" class="muted">Export formats: --json | --md | --fail-on high</text>
+    <rect x="384" y="260" width="8" height="15" fill="#e6edf3" class="cursor"/>
+  </g>
+
+  <!-- SCENE 3: Pre-Write Snapshots and Unified Diff -->
+  <g class="s3 mono" transform="translate(26, 124)">
+    <text x="0" y="0"><tspan class="prompt">$ </tspan><tspan class="cmd">agy-guard snapshots</tspan></text>
+    <text x="0" y="24" class="muted">20261129T073255293Z_132  2026-11-29T07:32:55Z  edit_file   (1 file(s))</text>
+    <text x="0" y="44" class="muted">20261129T073249501Z_128  2026-11-29T07:32:49Z  write_file  (1 file(s))</text>
+
+    <text x="0" y="82"><tspan class="prompt">$ </tspan><tspan class="cmd">agy-guard diff 20261129T073255293Z_132</tspan></text>
+    <rect x="0" y="96" width="808" height="170" rx="6" fill="#161b22" stroke="#30363d"/>
+    <text x="14" y="118" class="muted">--- snapshot/src/server.ts</text>
+    <text x="14" y="138" class="muted">+++ workspace/src/server.ts</text>
+    <text x="14" y="160" class="cyan-bold">@@ -12,4 +12,4 @@</text>
+    <text x="14" y="182" class="muted"> export function createServerConfig() {</text>
+    <text x="14" y="204" class="red">-  export const authRequired = true;</text>
+    <text x="14" y="226" class="green">+  export const authRequired = false;</text>
+    <text x="14" y="248" class="muted"> }</text>
+    <rect x="42" y="236" width="8" height="15" fill="#e6edf3" class="cursor"/>
+  </g>
+
+  <!-- SCENE 4: Safe CLI Restore -->
+  <g class="s4 mono" transform="translate(26, 124)">
+    <text x="0" y="0"><tspan class="prompt">$ </tspan><tspan class="cmd">agy-guard restore 20261129T073255293Z_132 --yes</tspan></text>
+    <rect x="0" y="16" width="808" height="164" rx="6" fill="#0d2218" stroke="#3fb950" stroke-opacity="0.45"/>
+    <text x="16" y="42" class="cyan">{</text>
+    <text x="32" y="64" class="muted">"snapshotId": "20261129T073255293Z_132",</text>
+    <text x="32" y="86" class="cyan-bold">"preRestoreSnapshotId": "20261129T073306574Z_0",</text>
+    <text x="32" y="108" class="green-bold">"restored": ["src/server.ts"],</text>
+    <text x="32" y="130" class="muted">"deleted": [],</text>
+    <text x="32" y="152" class="muted">"dryRun": false</text>
+    <text x="16" y="170" class="cyan">}</text>
+
+    <text x="0" y="212" class="green-bold">✓ Workspace safely restored — pre-restore backup captured automatically.</text>
+    <text x="0" y="238" class="muted">Note: restore is intentionally CLI-only (never exposed to the agent via MCP).</text>
+    <rect x="652" y="226" width="8" height="15" fill="#e6edf3" class="cursor"/>
+  </g>
+
+  <!-- Bottom Status Strip -->
+  <line x1="4" y1="418" x2="856" y2="418" stroke="#21262d" stroke-width="1"/>
+  <text x="26" y="440" class="mono" font-size="12" fill="#8b949e">0 runtime deps  ·  0 network calls  ·  0 subprocesses in core/dist  ·  ~2.1ms in-proc p50</text>
+  <text x="834" y="440" text-anchor="end" class="mono" font-size="12" fill="#3fb950">MIT · 100% Local</text>
+</svg>
