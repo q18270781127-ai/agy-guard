@@ -831,7 +831,9 @@ function handleAuditCli(args, opts) {
   const format = args.includes("--json") ? "json" : args.includes("--md") ? "md" : "table";
   const env = opts.env ?? process.env;
   const homeDir = opts.homeDir ?? resolveHomeDir(env);
-  const workspacePath = opts.cwd ? path3.resolve(opts.cwd) : process.cwd();
+  const wsIdx = args.indexOf("--workspace");
+  const wsArg = wsIdx !== -1 && wsIdx + 1 < args.length ? args[wsIdx + 1] : void 0;
+  const workspacePath = wsArg ? path3.resolve(wsArg) : opts.cwd ? path3.resolve(opts.cwd) : process.cwd();
   const report = runAudit({ path: targetPath, workspacePath, homeDir });
   const useColor = format === "table" && Boolean(process.stdout.isTTY);
   const stdout = formatAuditReport(report, format, useColor);
@@ -1938,6 +1940,17 @@ function formatDecisionReason(match, config, env = process.env) {
   }
   return `[agy-guard][Rule ${match.ruleId}] ${title} (${match.detail}). To allow this explicitly, add "${match.ruleId}" to allowRules or a matching prefix to allowCommands in .agents/agy-guard.json.`;
 }
+function resolveEffectiveDecision(match, config, env = process.env) {
+  if (!match || config.mode === "off" || config.mode === "monitor") {
+    return { decision: config.passDecision, ruleId: null, reason: null };
+  }
+  const decision = config.mode === "ask-only" ? "force_ask" : match.decision;
+  return {
+    decision,
+    ruleId: match.ruleId,
+    reason: formatDecisionReason(match, config, env)
+  };
+}
 
 // src/snapshot/store.ts
 import crypto from "node:crypto";
@@ -2351,6 +2364,141 @@ function isProbablyBinary(buf) {
   }
   return false;
 }
+function splitDiffLines(text) {
+  const normalized = text.replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+  return lines;
+}
+function computeDiffOps(beforeLines, afterLines) {
+  const m = beforeLines.length;
+  const n = afterLines.length;
+  let prefix = 0;
+  while (prefix < m && prefix < n && beforeLines[prefix] === afterLines[prefix]) {
+    prefix++;
+  }
+  let suffix = 0;
+  while (suffix < m - prefix && suffix < n - prefix && beforeLines[m - 1 - suffix] === afterLines[n - 1 - suffix]) {
+    suffix++;
+  }
+  const ops = [];
+  for (let i = 0; i < prefix; i++) {
+    ops.push({ type: " ", line: beforeLines[i], oldIdx: i, newIdx: i });
+  }
+  const midM = m - prefix - suffix;
+  const midN = n - prefix - suffix;
+  if (midM > 0 || midN > 0) {
+    if (midM * midN > 25e5) {
+      for (let i = 0; i < midM; i++) {
+        ops.push({ type: "-", line: beforeLines[prefix + i], oldIdx: prefix + i, newIdx: prefix });
+      }
+      for (let j = 0; j < midN; j++) {
+        ops.push({ type: "+", line: afterLines[prefix + j], oldIdx: prefix + midM, newIdx: prefix + j });
+      }
+    } else {
+      const cols = midN + 1;
+      const dp = new Uint32Array((midM + 1) * cols);
+      for (let i2 = midM - 1; i2 >= 0; i2--) {
+        const bLine = beforeLines[prefix + i2];
+        const row = i2 * cols;
+        const nextRow = (i2 + 1) * cols;
+        for (let j2 = midN - 1; j2 >= 0; j2--) {
+          if (bLine === afterLines[prefix + j2]) {
+            dp[row + j2] = dp[nextRow + j2 + 1] + 1;
+          } else {
+            const down = dp[nextRow + j2];
+            const right = dp[row + j2 + 1];
+            dp[row + j2] = down >= right ? down : right;
+          }
+        }
+      }
+      let i = 0;
+      let j = 0;
+      while (i < midM && j < midN) {
+        if (beforeLines[prefix + i] === afterLines[prefix + j]) {
+          ops.push({ type: " ", line: beforeLines[prefix + i], oldIdx: prefix + i, newIdx: prefix + j });
+          i++;
+          j++;
+        } else if (dp[(i + 1) * cols + j] >= dp[i * cols + j + 1]) {
+          ops.push({ type: "-", line: beforeLines[prefix + i], oldIdx: prefix + i, newIdx: prefix + j });
+          i++;
+        } else {
+          ops.push({ type: "+", line: afterLines[prefix + j], oldIdx: prefix + i, newIdx: prefix + j });
+          j++;
+        }
+      }
+      while (i < midM) {
+        ops.push({ type: "-", line: beforeLines[prefix + i], oldIdx: prefix + i, newIdx: prefix + j });
+        i++;
+      }
+      while (j < midN) {
+        ops.push({ type: "+", line: afterLines[prefix + j], oldIdx: prefix + i, newIdx: prefix + j });
+        j++;
+      }
+    }
+  }
+  for (let k = 0; k < suffix; k++) {
+    const oldIdx = m - suffix + k;
+    const newIdx = n - suffix + k;
+    ops.push({ type: " ", line: beforeLines[oldIdx], oldIdx, newIdx });
+  }
+  return ops;
+}
+function formatUnifiedHunks(beforeLines, afterLines, context = 3) {
+  const ops = computeDiffOps(beforeLines, afterLines);
+  const changedIndices = [];
+  for (let i = 0; i < ops.length; i++) {
+    if (ops[i].type !== " ") changedIndices.push(i);
+  }
+  if (changedIndices.length === 0) return [];
+  const groups = [];
+  let gStart = Math.max(0, changedIndices[0] - context);
+  let gEnd = Math.min(ops.length - 1, changedIndices[0] + context);
+  for (let k = 1; k < changedIndices.length; k++) {
+    const idx = changedIndices[k];
+    const nextStart = Math.max(0, idx - context);
+    const nextEnd = Math.min(ops.length - 1, idx + context);
+    if (nextStart <= gEnd + 1) {
+      gEnd = nextEnd;
+    } else {
+      groups.push({ start: gStart, end: gEnd });
+      gStart = nextStart;
+      gEnd = nextEnd;
+    }
+  }
+  groups.push({ start: gStart, end: gEnd });
+  const out = [];
+  for (const g of groups) {
+    let oldCount = 0;
+    let newCount = 0;
+    let firstOld = -1;
+    let firstNew = -1;
+    const body = [];
+    for (let i = g.start; i <= g.end; i++) {
+      const op = ops[i];
+      if (firstOld === -1) {
+        firstOld = op.oldIdx;
+        firstNew = op.newIdx;
+      }
+      if (op.type === " ") {
+        oldCount++;
+        newCount++;
+      } else if (op.type === "-") {
+        oldCount++;
+      } else {
+        newCount++;
+      }
+      body.push(`${op.type}${op.line}`);
+    }
+    const oldStart = oldCount === 0 ? firstOld : firstOld + 1;
+    const newStart = newCount === 0 ? firstNew : firstNew + 1;
+    out.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`);
+    out.push(...body);
+  }
+  return out;
+}
 function diffSnapshot(workspaceRoot, dataDir, snapshotId) {
   const wsRoot = resolveSnapshotWorkspaceRoot(workspaceRoot, dataDir);
   const snap = findSnapshot(wsRoot, dataDir, snapshotId);
@@ -2386,18 +2534,13 @@ function diffSnapshot(workspaceRoot, dataDir, snapshotId) {
       sections.push(`Binary file differs (before=${beforeBuf?.length ?? 0}B, after=${afterBuf?.length ?? 0}B)`);
       continue;
     }
-    const beforeLines = beforeBuf ? beforeBuf.toString("utf8").split(/\r?\n/) : [];
-    const afterLines = afterBuf ? afterBuf.toString("utf8").split(/\r?\n/) : [];
-    const maxLen = Math.max(beforeLines.length, afterLines.length);
-    for (let i = 0; i < maxLen; i++) {
-      const b = beforeLines[i];
-      const a = afterLines[i];
-      if (b === a) {
-        if (b !== void 0) sections.push(` ${b}`);
-      } else {
-        if (b !== void 0) sections.push(`-${b}`);
-        if (a !== void 0) sections.push(`+${a}`);
-      }
+    const beforeLines = beforeBuf ? splitDiffLines(beforeBuf.toString("utf8")) : [];
+    const afterLines = afterBuf ? splitDiffLines(afterBuf.toString("utf8")) : [];
+    const hunks = formatUnifiedHunks(beforeLines, afterLines, 3);
+    if (hunks.length === 0) {
+      sections.push("[Line-ending or trailing-newline difference only]");
+    } else {
+      sections.push(...hunks);
     }
   }
   return sections.length > 0 ? sections.join("\n") : "No differences between snapshot and current workspace.";
@@ -2584,7 +2727,6 @@ function gcSnapshots(dataDir, config) {
 }
 
 // src/cli/runner.ts
-var registeredAuditHandler = null;
 function getFlagValue(args, flag) {
   const idx = args.indexOf(flag);
   if (idx !== -1 && idx + 1 < args.length) {
@@ -2603,7 +2745,7 @@ function formatHelp() {
     "  agy-guard diff <id> [--workspace <dir>]      Show diff between snapshot and workspace",
     "  agy-guard restore <id> [--file <rel>] [--dry-run] [--yes]",
     "                                               Restore files from a snapshot",
-    "  agy-guard audit [--path <dir>] [--json|--md] [--fail-on <severity>]",
+    "  agy-guard audit [--path <dir>] [--workspace <dir>] [--json|--md] [--fail-on <severity>]",
     "                                               Offline read-only plugin/config audit",
     "  agy-guard status                             Show active configuration and data dir",
     "  agy-guard --help | --version"
@@ -2639,17 +2781,13 @@ function runCli(argv, opts = {}) {
     const ctx = { cwd, workspacePaths: [cwd], homeDir };
     const config = loadConfig([cwd], dataDir);
     const match = config.mode === "off" ? null : evaluateCommand(commandLine, ctx, config);
-    const effectiveDecision = match && config.mode === "ask-only" ? "force_ask" : match && config.mode === "monitor" ? config.passDecision : match ? match.decision : config.passDecision;
-    const result = match && config.mode !== "monitor" ? {
-      decision: effectiveDecision,
-      ruleId: match.ruleId,
-      reason: formatDecisionReason(match, config, env)
-    } : { decision: config.passDecision, ruleId: null, reason: null };
+    const result = resolveEffectiveDecision(match, config, env);
+    const flagged = result.ruleId !== null;
     const stdout = jsonMode ? `${JSON.stringify(result, null, 2)}
-` : match && config.mode !== "monitor" ? `${effectiveDecision.toUpperCase()} [${match.ruleId}]: ${result.reason}
-` : `OK (${config.passDecision})
+` : flagged ? `${result.decision.toUpperCase()} [${result.ruleId}]: ${result.reason}
+` : `OK (${result.decision})
 `;
-    return { exitCode: match && config.mode !== "monitor" ? 2 : 0, stdout, stderr: "" };
+    return { exitCode: flagged ? 2 : 0, stdout, stderr: "" };
   }
   if (cmd === "snapshots") {
     const ws = path7.resolve(getFlagValue(rest, "--workspace") ?? cwd);
@@ -2710,8 +2848,7 @@ function runCli(argv, opts = {}) {
     }
   }
   if (cmd === "audit") {
-    const handler = registeredAuditHandler ?? handleAuditCli;
-    return handler(rest, { cwd, dataDir, homeDir, env });
+    return handleAuditCli(rest, { cwd, dataDir, homeDir, env });
   }
   return { exitCode: 1, stdout: "", stderr: `Unknown command "${cmd}". Run "agy-guard --help".
 ` };

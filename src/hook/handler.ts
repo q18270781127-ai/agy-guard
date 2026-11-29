@@ -7,7 +7,7 @@ import {
 } from "../config.js";
 import { resolveTargetPath, type PathContext } from "../guard/paths.js";
 import { evaluateCommand, evaluateFileWrite, type GuardMatch } from "../guard/rules.js";
-import { formatDecisionReason } from "../i18n.js";
+import { resolveEffectiveDecision } from "../i18n.js";
 import { appendLog } from "../log.js";
 import { capturePreToolSnapshot, gcSnapshots } from "../snapshot/store.js";
 
@@ -236,20 +236,9 @@ export function handlePreToolUsePayload(
       }
     }
 
-    let finalDecision: PreToolUseOutput["decision"] = config.passDecision;
-    let reason: string | undefined;
-
-    if (match) {
-      if (config.mode === "enforce") {
-        finalDecision = match.decision;
-        reason = formatDecisionReason(match, config, env);
-      } else if (config.mode === "ask-only") {
-        finalDecision = "force_ask";
-        reason = formatDecisionReason(match, config, env);
-      } else if (config.mode === "monitor") {
-        finalDecision = config.passDecision;
-      }
-    }
+    const resolved = resolveEffectiveDecision(match, config, env);
+    const finalDecision = resolved.decision;
+    const reason = resolved.reason ?? undefined;
 
     let snapshotId: string | undefined;
     if (finalDecision !== "deny" && config.snapshot.enabled) {

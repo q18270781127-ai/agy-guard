@@ -43,7 +43,9 @@ export function handleAuditCli(args: string[], opts: CliOptions): CliResult {
 
   const env = opts.env ?? process.env;
   const homeDir = opts.homeDir ?? resolveHomeDir(env);
-  const workspacePath = opts.cwd ? path.resolve(opts.cwd) : process.cwd();
+  const wsIdx = args.indexOf("--workspace");
+  const wsArg = wsIdx !== -1 && wsIdx + 1 < args.length ? args[wsIdx + 1] : undefined;
+  const workspacePath = wsArg ? path.resolve(wsArg) : opts.cwd ? path.resolve(opts.cwd) : process.cwd();
 
   const report = runAudit({ path: targetPath, workspacePath, homeDir });
   const useColor = format === "table" && Boolean(process.stdout.isTTY);

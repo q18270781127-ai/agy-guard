@@ -467,6 +467,161 @@ function isProbablyBinary(buf: Buffer): boolean {
   return false;
 }
 
+interface DiffOp {
+  type: " " | "-" | "+";
+  line: string;
+  oldIdx: number;
+  newIdx: number;
+}
+
+function splitDiffLines(text: string): string[] {
+  const normalized = text.replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+  return lines;
+}
+
+function computeDiffOps(beforeLines: string[], afterLines: string[]): DiffOp[] {
+  const m = beforeLines.length;
+  const n = afterLines.length;
+  let prefix = 0;
+  while (prefix < m && prefix < n && beforeLines[prefix] === afterLines[prefix]) {
+    prefix++;
+  }
+  let suffix = 0;
+  while (
+    suffix < m - prefix &&
+    suffix < n - prefix &&
+    beforeLines[m - 1 - suffix] === afterLines[n - 1 - suffix]
+  ) {
+    suffix++;
+  }
+
+  const ops: DiffOp[] = [];
+  for (let i = 0; i < prefix; i++) {
+    ops.push({ type: " ", line: beforeLines[i]!, oldIdx: i, newIdx: i });
+  }
+
+  const midM = m - prefix - suffix;
+  const midN = n - prefix - suffix;
+
+  if (midM > 0 || midN > 0) {
+    if (midM * midN > 2_500_000) {
+      for (let i = 0; i < midM; i++) {
+        ops.push({ type: "-", line: beforeLines[prefix + i]!, oldIdx: prefix + i, newIdx: prefix });
+      }
+      for (let j = 0; j < midN; j++) {
+        ops.push({ type: "+", line: afterLines[prefix + j]!, oldIdx: prefix + midM, newIdx: prefix + j });
+      }
+    } else {
+      const cols = midN + 1;
+      const dp = new Uint32Array((midM + 1) * cols);
+      for (let i = midM - 1; i >= 0; i--) {
+        const bLine = beforeLines[prefix + i]!;
+        const row = i * cols;
+        const nextRow = (i + 1) * cols;
+        for (let j = midN - 1; j >= 0; j--) {
+          if (bLine === afterLines[prefix + j]!) {
+            dp[row + j] = dp[nextRow + j + 1]! + 1;
+          } else {
+            const down = dp[nextRow + j]!;
+            const right = dp[row + j + 1]!;
+            dp[row + j] = down >= right ? down : right;
+          }
+        }
+      }
+      let i = 0;
+      let j = 0;
+      while (i < midM && j < midN) {
+        if (beforeLines[prefix + i] === afterLines[prefix + j]) {
+          ops.push({ type: " ", line: beforeLines[prefix + i]!, oldIdx: prefix + i, newIdx: prefix + j });
+          i++;
+          j++;
+        } else if (dp[(i + 1) * cols + j]! >= dp[i * cols + j + 1]!) {
+          ops.push({ type: "-", line: beforeLines[prefix + i]!, oldIdx: prefix + i, newIdx: prefix + j });
+          i++;
+        } else {
+          ops.push({ type: "+", line: afterLines[prefix + j]!, oldIdx: prefix + i, newIdx: prefix + j });
+          j++;
+        }
+      }
+      while (i < midM) {
+        ops.push({ type: "-", line: beforeLines[prefix + i]!, oldIdx: prefix + i, newIdx: prefix + j });
+        i++;
+      }
+      while (j < midN) {
+        ops.push({ type: "+", line: afterLines[prefix + j]!, oldIdx: prefix + i, newIdx: prefix + j });
+        j++;
+      }
+    }
+  }
+
+  for (let k = 0; k < suffix; k++) {
+    const oldIdx = m - suffix + k;
+    const newIdx = n - suffix + k;
+    ops.push({ type: " ", line: beforeLines[oldIdx]!, oldIdx, newIdx });
+  }
+  return ops;
+}
+
+function formatUnifiedHunks(beforeLines: string[], afterLines: string[], context = 3): string[] {
+  const ops = computeDiffOps(beforeLines, afterLines);
+  const changedIndices: number[] = [];
+  for (let i = 0; i < ops.length; i++) {
+    if (ops[i]!.type !== " ") changedIndices.push(i);
+  }
+  if (changedIndices.length === 0) return [];
+
+  const groups: Array<{ start: number; end: number }> = [];
+  let gStart = Math.max(0, changedIndices[0]! - context);
+  let gEnd = Math.min(ops.length - 1, changedIndices[0]! + context);
+  for (let k = 1; k < changedIndices.length; k++) {
+    const idx = changedIndices[k]!;
+    const nextStart = Math.max(0, idx - context);
+    const nextEnd = Math.min(ops.length - 1, idx + context);
+    if (nextStart <= gEnd + 1) {
+      gEnd = nextEnd;
+    } else {
+      groups.push({ start: gStart, end: gEnd });
+      gStart = nextStart;
+      gEnd = nextEnd;
+    }
+  }
+  groups.push({ start: gStart, end: gEnd });
+
+  const out: string[] = [];
+  for (const g of groups) {
+    let oldCount = 0;
+    let newCount = 0;
+    let firstOld = -1;
+    let firstNew = -1;
+    const body: string[] = [];
+    for (let i = g.start; i <= g.end; i++) {
+      const op = ops[i]!;
+      if (firstOld === -1) {
+        firstOld = op.oldIdx;
+        firstNew = op.newIdx;
+      }
+      if (op.type === " ") {
+        oldCount++;
+        newCount++;
+      } else if (op.type === "-") {
+        oldCount++;
+      } else {
+        newCount++;
+      }
+      body.push(`${op.type}${op.line}`);
+    }
+    const oldStart = oldCount === 0 ? firstOld : firstOld + 1;
+    const newStart = newCount === 0 ? firstNew : firstNew + 1;
+    out.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`);
+    out.push(...body);
+  }
+  return out;
+}
+
 export function diffSnapshot(workspaceRoot: string, dataDir: string, snapshotId: string): string {
   const wsRoot = resolveSnapshotWorkspaceRoot(workspaceRoot, dataDir);
   const snap = findSnapshot(wsRoot, dataDir, snapshotId);
@@ -509,19 +664,13 @@ export function diffSnapshot(workspaceRoot: string, dataDir: string, snapshotId:
       continue;
     }
 
-    const beforeLines = beforeBuf ? beforeBuf.toString("utf8").split(/\r?\n/) : [];
-    const afterLines = afterBuf ? afterBuf.toString("utf8").split(/\r?\n/) : [];
-
-    const maxLen = Math.max(beforeLines.length, afterLines.length);
-    for (let i = 0; i < maxLen; i++) {
-      const b = beforeLines[i];
-      const a = afterLines[i];
-      if (b === a) {
-        if (b !== undefined) sections.push(` ${b}`);
-      } else {
-        if (b !== undefined) sections.push(`-${b}`);
-        if (a !== undefined) sections.push(`+${a}`);
-      }
+    const beforeLines = beforeBuf ? splitDiffLines(beforeBuf.toString("utf8")) : [];
+    const afterLines = afterBuf ? splitDiffLines(afterBuf.toString("utf8")) : [];
+    const hunks = formatUnifiedHunks(beforeLines, afterLines, 3);
+    if (hunks.length === 0) {
+      sections.push("[Line-ending or trailing-newline difference only]");
+    } else {
+      sections.push(...hunks);
     }
   }
 

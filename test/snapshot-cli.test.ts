@@ -269,3 +269,32 @@ test("CLI executes check, snapshots, diff, and restore cleanly", () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("diffSnapshot produces compact LCS unified diff without shifting tail lines", () => {
+  const { tmp, ws, dataDir, ctx } = makeTempWorkspace();
+  try {
+    const lines = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`);
+    const filePath = path.join(ws, "long.txt");
+    fs.writeFileSync(filePath, `${lines.join("\n")}\n`, "utf8");
+
+    const snapId = capturePreToolSnapshot({
+      toolName: "edit_file",
+      fileTargets: ["long.txt"],
+      ctx,
+      config: DEFAULT_CONFIG,
+      dataDir,
+      stepIdx: 12,
+    });
+    assert.ok(snapId);
+
+    fs.writeFileSync(filePath, `${["inserted header", ...lines].join("\n")}\n`, "utf8");
+
+    const diffText = diffSnapshot(ws, dataDir, snapId);
+    assert.ok(diffText.includes("@@ -1,3 +1,4 @@"), diffText);
+    assert.ok(diffText.includes("+inserted header"), diffText);
+    assert.equal(diffText.includes("-line 20"), false);
+    assert.equal(diffText.includes("+line 20"), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

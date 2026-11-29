@@ -3,7 +3,7 @@ import { handleAuditCli } from "../audit/index.js";
 import { loadConfig, resolveDataDir, resolveHomeDir } from "../config.js";
 import type { PathContext } from "../guard/paths.js";
 import { evaluateCommand } from "../guard/rules.js";
-import { formatDecisionReason } from "../i18n.js";
+import { resolveEffectiveDecision } from "../i18n.js";
 import { diffSnapshot, listSnapshots, restoreSnapshot } from "../snapshot/store.js";
 
 export interface CliResult {
@@ -17,14 +17,6 @@ export interface CliOptions {
   dataDir?: string;
   homeDir?: string;
   env?: NodeJS.ProcessEnv;
-}
-
-export type AuditHandler = (args: string[], opts: CliOptions) => CliResult;
-
-let registeredAuditHandler: AuditHandler | null = null;
-
-export function registerAuditHandler(handler: AuditHandler): void {
-  registeredAuditHandler = handler;
 }
 
 function getFlagValue(args: string[], flag: string): string | undefined {
@@ -46,7 +38,7 @@ function formatHelp(): string {
     "  agy-guard diff <id> [--workspace <dir>]      Show diff between snapshot and workspace",
     "  agy-guard restore <id> [--file <rel>] [--dry-run] [--yes]",
     "                                               Restore files from a snapshot",
-    "  agy-guard audit [--path <dir>] [--json|--md] [--fail-on <severity>]",
+    "  agy-guard audit [--path <dir>] [--workspace <dir>] [--json|--md] [--fail-on <severity>]",
     "                                               Offline read-only plugin/config audit",
     "  agy-guard status                             Show active configuration and data dir",
     "  agy-guard --help | --version",
@@ -85,28 +77,15 @@ export function runCli(argv: string[], opts: CliOptions = {}): CliResult {
     const ctx: PathContext = { cwd, workspacePaths: [cwd], homeDir };
     const config = loadConfig([cwd], dataDir);
     const match = config.mode === "off" ? null : evaluateCommand(commandLine, ctx, config);
-    const effectiveDecision =
-      match && config.mode === "ask-only"
-        ? "force_ask"
-        : match && config.mode === "monitor"
-          ? config.passDecision
-          : match
-            ? match.decision
-            : config.passDecision;
-    const result = match && config.mode !== "monitor"
-      ? {
-          decision: effectiveDecision,
-          ruleId: match.ruleId,
-          reason: formatDecisionReason(match, config, env),
-        }
-      : { decision: config.passDecision, ruleId: null, reason: null };
+    const result = resolveEffectiveDecision(match, config, env);
+    const flagged = result.ruleId !== null;
 
     const stdout = jsonMode
       ? `${JSON.stringify(result, null, 2)}\n`
-      : match && config.mode !== "monitor"
-        ? `${effectiveDecision.toUpperCase()} [${match.ruleId}]: ${result.reason}\n`
-        : `OK (${config.passDecision})\n`;
-    return { exitCode: match && config.mode !== "monitor" ? 2 : 0, stdout, stderr: "" };
+      : flagged
+        ? `${result.decision.toUpperCase()} [${result.ruleId}]: ${result.reason}\n`
+        : `OK (${result.decision})\n`;
+    return { exitCode: flagged ? 2 : 0, stdout, stderr: "" };
   }
 
   if (cmd === "snapshots") {
@@ -164,8 +143,7 @@ export function runCli(argv: string[], opts: CliOptions = {}): CliResult {
   }
 
   if (cmd === "audit") {
-    const handler = registeredAuditHandler ?? handleAuditCli;
-    return handler(rest, { cwd, dataDir, homeDir, env });
+    return handleAuditCli(rest, { cwd, dataDir, homeDir, env });
   }
 
   return { exitCode: 1, stdout: "", stderr: `Unknown command "${cmd}". Run "agy-guard --help".\n` };

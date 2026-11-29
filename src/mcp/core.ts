@@ -5,7 +5,7 @@ import { formatAuditReport } from "../audit/report.js";
 import { loadConfig, resolveDataDir, resolveHomeDir } from "../config.js";
 import type { PathContext } from "../guard/paths.js";
 import { evaluateCommand } from "../guard/rules.js";
-import { formatDecisionReason } from "../i18n.js";
+import { resolveEffectiveDecision } from "../i18n.js";
 import { diffSnapshot, listSnapshots } from "../snapshot/store.js";
 
 export interface McpToolDef {
@@ -112,22 +112,7 @@ export function handleToolCall(
     const ctx: PathContext = { cwd, workspacePaths: [cwd], homeDir };
     const config = loadConfig([cwd], dataDir);
     const match = config.mode === "off" ? null : evaluateCommand(command, ctx, config);
-    const effectiveDecision =
-      match && config.mode === "ask-only"
-        ? "force_ask"
-        : match && config.mode === "monitor"
-          ? config.passDecision
-          : match
-            ? match.decision
-            : config.passDecision;
-    const result =
-      match && config.mode !== "monitor"
-        ? {
-            decision: effectiveDecision,
-            ruleId: match.ruleId,
-            reason: formatDecisionReason(match, config, env),
-          }
-        : { decision: config.passDecision, ruleId: null, reason: null };
+    const result = resolveEffectiveDecision(match, config, env);
     return { text: JSON.stringify(result, null, 2) };
   }
 

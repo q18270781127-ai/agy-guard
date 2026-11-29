@@ -75,3 +75,25 @@ export function formatDecisionReason(
     `To allow this explicitly, add "${match.ruleId}" to allowRules or a matching prefix to allowCommands in .agents/agy-guard.json.`
   );
 }
+
+export interface EffectiveDecisionResult {
+  decision: "deny" | "force_ask" | "ask" | "allow";
+  ruleId: string | null;
+  reason: string | null;
+}
+
+export function resolveEffectiveDecision(
+  match: GuardMatch | null,
+  config: Pick<GuardConfig, "mode" | "passDecision" | "lang">,
+  env: NodeJS.ProcessEnv = process.env,
+): EffectiveDecisionResult {
+  if (!match || config.mode === "off" || config.mode === "monitor") {
+    return { decision: config.passDecision, ruleId: null, reason: null };
+  }
+  const decision = config.mode === "ask-only" ? "force_ask" : match.decision;
+  return {
+    decision,
+    ruleId: match.ruleId,
+    reason: formatDecisionReason(match, config, env),
+  };
+}

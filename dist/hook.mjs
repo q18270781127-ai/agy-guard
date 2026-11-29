@@ -1287,6 +1287,17 @@ function formatDecisionReason(match, config, env = process.env) {
   }
   return `[agy-guard][Rule ${match.ruleId}] ${title} (${match.detail}). To allow this explicitly, add "${match.ruleId}" to allowRules or a matching prefix to allowCommands in .agents/agy-guard.json.`;
 }
+function resolveEffectiveDecision(match, config, env = process.env) {
+  if (!match || config.mode === "off" || config.mode === "monitor") {
+    return { decision: config.passDecision, ruleId: null, reason: null };
+  }
+  const decision = config.mode === "ask-only" ? "force_ask" : match.decision;
+  return {
+    decision,
+    ruleId: match.ruleId,
+    reason: formatDecisionReason(match, config, env)
+  };
+}
 
 // src/log.ts
 import fs3 from "node:fs";
@@ -1865,19 +1876,9 @@ function handlePreToolUsePayload(payload, opts = {}) {
         if (!match) match = fm;
       }
     }
-    let finalDecision = config.passDecision;
-    let reason;
-    if (match) {
-      if (config.mode === "enforce") {
-        finalDecision = match.decision;
-        reason = formatDecisionReason(match, config, env);
-      } else if (config.mode === "ask-only") {
-        finalDecision = "force_ask";
-        reason = formatDecisionReason(match, config, env);
-      } else if (config.mode === "monitor") {
-        finalDecision = config.passDecision;
-      }
-    }
+    const resolved = resolveEffectiveDecision(match, config, env);
+    const finalDecision = resolved.decision;
+    const reason = resolved.reason ?? void 0;
     let snapshotId;
     if (finalDecision !== "deny" && config.snapshot.enabled) {
       const snapFn = opts.onPreWriteSnapshot ?? capturePreToolSnapshot;
