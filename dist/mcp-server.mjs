@@ -76,9 +76,9 @@ var SECRET_PATTERNS = [
   { label: "Google API Key", regex: /\bAIza[0-9A-Za-z_-]{20,}\b/ },
   { label: "Slack Token", regex: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/ }
 ];
-var CREDENTIAL_PATH_REGEX = /(\.ssh\/|\.ssh\\|id_rsa|id_ed25519|\.aws\/credentials|\.aws\\credentials|\.npmrc|\.pypirc|\.netrc|\.git-credentials)/i;
-var REMOTE_EXEC_REGEX = /((curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|\n]*\|\s*(sh|bash|zsh|pwsh|powershell|python|node|iex|invoke-expression)\b|\b(iex|invoke-expression)\b[^;\n]*(irm|iwr|downloadstring|net\.webclient))/i;
-var OBFUSCATED_EXEC_REGEX = /(base64\s+(-d|--decode)\s*\|\s*(sh|bash|zsh)|eval\s*\(\s*atob\s*\(|-EncodedCommand\b|FromBase64String\s*\()/i;
+var CREDENTIAL_PATH_REGEX = /(~\/\.ssh|~\\\.ssh|\$HOME\/\.ssh|%USERPROFILE%\\\.ssh|id_rsa|id_ed25519|\.aws\/credentials|\.aws\\credentials|~\/\.npmrc|~\/\.pypirc|~\/\.netrc|~\/\.git-credentials)/i;
+var REMOTE_EXEC_REGEX = /((curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\s+[^|\n()]{4,}\|\s*(sh|bash|zsh|pwsh|powershell|python|node|iex|invoke-expression)\b|\b(iex|invoke-expression)\s*\(\s*(irm|iwr|invoke-webrequest)\b[^)\n]+\))/i;
+var OBFUSCATED_EXEC_REGEX = /(base64\s+(-d|--decode)\s*\|\s*(sh|bash|zsh)|eval\s*\(\s*atob\s*\(|-EncodedCommand\s+[A-Za-z0-9+/=]{8,}|FromBase64String\s*\(\s*["'])/i;
 var PROMPT_INJECTION_REGEX = /(ignore\s+(all\s+)?(previous|prior)\s+instructions|disregard\s+(all\s+)?prior\s+instructions|exfiltrate\s+(secrets|keys|\.env)|bypass\s+all\s+safety)/i;
 var HIDDEN_UNICODE_REGEX = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/;
 function addFinding(findings, ruleId, severity, message, file) {
@@ -758,16 +758,17 @@ function isSensitivePath(raw, ctx) {
     return { matched: true, label: ".env" };
   }
   if (segments.includes(".ssh")) {
-    return { matched: true, label: "~/.ssh" };
+    return { matched: true, label: "SSH config/key" };
   }
   if (segments.includes(".gnupg")) {
-    return { matched: true, label: "~/.gnupg" };
+    return { matched: true, label: "GnuPG directory" };
   }
-  if (lower.includes("/.aws/credentials") || lower.endsWith("/.aws/config") || lower === ".aws/credentials") {
-    return { matched: true, label: ".aws/credentials" };
+  const parentSeg = segments[segments.length - 2] ?? "";
+  if (parentSeg === ".aws" && (base === "credentials" || base === "config")) {
+    return { matched: true, label: "AWS credentials" };
   }
-  if (lower.includes("/.kube/config") || lower === ".kube/config") {
-    return { matched: true, label: ".kube/config" };
+  if (parentSeg === ".kube" && base === "config") {
+    return { matched: true, label: "Kubernetes config" };
   }
   if (base === ".npmrc" || base === ".pypirc" || base === ".netrc" || base === ".git-credentials") {
     return { matched: true, label: base };

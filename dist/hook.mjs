@@ -333,16 +333,17 @@ function isSensitivePath(raw, ctx) {
     return { matched: true, label: ".env" };
   }
   if (segments.includes(".ssh")) {
-    return { matched: true, label: "~/.ssh" };
+    return { matched: true, label: "SSH config/key" };
   }
   if (segments.includes(".gnupg")) {
-    return { matched: true, label: "~/.gnupg" };
+    return { matched: true, label: "GnuPG directory" };
   }
-  if (lower.includes("/.aws/credentials") || lower.endsWith("/.aws/config") || lower === ".aws/credentials") {
-    return { matched: true, label: ".aws/credentials" };
+  const parentSeg = segments[segments.length - 2] ?? "";
+  if (parentSeg === ".aws" && (base === "credentials" || base === "config")) {
+    return { matched: true, label: "AWS credentials" };
   }
-  if (lower.includes("/.kube/config") || lower === ".kube/config") {
-    return { matched: true, label: ".kube/config" };
+  if (parentSeg === ".kube" && base === "config") {
+    return { matched: true, label: "Kubernetes config" };
   }
   if (base === ".npmrc" || base === ".pypirc" || base === ".netrc" || base === ".git-credentials") {
     return { matched: true, label: base };

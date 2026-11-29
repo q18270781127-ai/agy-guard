@@ -92,11 +92,11 @@ Follows TDD workflow (`conductor/workflow.md`): write failing tests first, imple
 
 ## Phase 7: Documentation & Repository Hardening
 
-- [ ] Task: Author bilingual user and security documentation
-  - [ ] Create `README.md` (English) and `README.zh-CN.md` (Simplified Chinese) with above-the-fold install, security model, and demo placeholder
-  - [ ] Create `SECURITY.md` (threat model, fail-open rationale, private disclosure), `CONTRIBUTING.md`, `CHANGELOG.md`, `LICENSE` (MIT)
-- [ ] Task: Add GitHub community & security governance files
-  - [ ] Create `.github/ISSUE_TEMPLATE/` (bug report, feature request), `.github/PULL_REQUEST_TEMPLATE.md`
-  - [ ] Create `.github/dependabot.yml`, `.github/workflows/codeql.yml`, `.github/workflows/release.yml` (with SHA256 checksums)
-- [ ] Task: Final end-to-end verification (typecheck, build, full test suite, security self-test, hook benchmark)
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Author bilingual user and security documentation
+  - [x] Create `README.md` (English) and `README.zh-CN.md` (Simplified Chinese) with above-the-fold install, security model, and demo placeholder
+  - [x] Create `SECURITY.md` (threat model, fail-open rationale, private disclosure), `CONTRIBUTING.md`, `CHANGELOG.md`, `LICENSE` (MIT)
+- [x] Task: Add GitHub community & security governance files
+  - [x] Create `.github/ISSUE_TEMPLATE/` (bug report, feature request), `.github/PULL_REQUEST_TEMPLATE.md`
+  - [x] Create `.github/dependabot.yml`, `.github/workflows/codeql.yml`, `.github/workflows/release.yml` (with SHA256 checksums)
+- [x] Task: Final end-to-end verification (typecheck, build, full test suite, security self-test, hook benchmark)
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)

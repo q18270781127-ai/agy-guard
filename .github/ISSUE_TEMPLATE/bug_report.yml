@@ -1,0 +1,24 @@
+name: Bug Report
+description: Report a bug or false positive/negative in agy-guard
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug, unexpected block, or missed rule.
+    validations:
+      required: true
+  - type: input
+    id: os_node
+    attributes:
+      label: OS & Node.js version
+      placeholder: "e.g., Windows 11 / Node v24.12.0"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps / sample command
+      description: Paste the command or sanitized config snippet (never include real secrets).

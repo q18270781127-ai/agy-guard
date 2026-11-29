@@ -37,13 +37,13 @@ const SECRET_PATTERNS: Array<{ label: string; regex: RegExp }> = [
 ];
 
 const CREDENTIAL_PATH_REGEX =
-  /(\.ssh\/|\.ssh\\|id_rsa|id_ed25519|\.aws\/credentials|\.aws\\credentials|\.npmrc|\.pypirc|\.netrc|\.git-credentials)/i;
+  /(~\/\.ssh|~\\\.ssh|\$HOME\/\.ssh|%USERPROFILE%\\\.ssh|id_rsa|id_ed25519|\.aws\/credentials|\.aws\\credentials|~\/\.npmrc|~\/\.pypirc|~\/\.netrc|~\/\.git-credentials)/i;
 
 const REMOTE_EXEC_REGEX =
-  /((curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|\n]*\|\s*(sh|bash|zsh|pwsh|powershell|python|node|iex|invoke-expression)\b|\b(iex|invoke-expression)\b[^;\n]*(irm|iwr|downloadstring|net\.webclient))/i;
+  /((curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\s+[^|\n()]{4,}\|\s*(sh|bash|zsh|pwsh|powershell|python|node|iex|invoke-expression)\b|\b(iex|invoke-expression)\s*\(\s*(irm|iwr|invoke-webrequest)\b[^)\n]+\))/i;
 
 const OBFUSCATED_EXEC_REGEX =
-  /(base64\s+(-d|--decode)\s*\|\s*(sh|bash|zsh)|eval\s*\(\s*atob\s*\(|-EncodedCommand\b|FromBase64String\s*\()/i;
+  /(base64\s+(-d|--decode)\s*\|\s*(sh|bash|zsh)|eval\s*\(\s*atob\s*\(|-EncodedCommand\s+[A-Za-z0-9+/=]{8,}|FromBase64String\s*\(\s*["'])/i;
 
 const PROMPT_INJECTION_REGEX =
   /(ignore\s+(all\s+)?(previous|prior)\s+instructions|disregard\s+(all\s+)?prior\s+instructions|exfiltrate\s+(secrets|keys|\.env)|bypass\s+all\s+safety)/i;

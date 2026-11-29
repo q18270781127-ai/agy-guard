@@ -118,3 +118,11 @@ test("audit detects rules A001 through A009 across hooks, MCP, rules, binaries, 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("agy-guard passes its own offline security audit with A (100/100)", () => {
+  const report = runAudit({ path: process.cwd(), homeDir: os.tmpdir() });
+  assert.equal(report.targets.length, 1);
+  assert.deepEqual(report.targets[0]?.findings, []);
+  assert.equal(report.targets[0]?.score, 100);
+  assert.equal(report.targets[0]?.grade, "A");
+});
