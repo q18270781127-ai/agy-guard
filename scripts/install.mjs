@@ -75,14 +75,15 @@ async function exists(p) {
   }
 }
 
-async function readJsonSafe(filePath) {
-  try {
-    const raw = await fs.readFile(filePath, "utf8");
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return {};
+async function readConfigStrict(filePath) {
+  if (!(await exists(filePath))) return {};
+  const raw = (await fs.readFile(filePath, "utf8")).replace(/^\uFEFF/, "").trim();
+  if (!raw) return {};
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`Refusing to overwrite non-object config file: ${filePath}`);
   }
+  return parsed;
 }
 
 async function writeJsonAtomic(filePath, obj) {
@@ -105,6 +106,11 @@ async function installPlugin(targetDir, configPath, skipEnable) {
     }
   }
 
+  let existingCfg = null;
+  if (!skipEnable) {
+    existingCfg = await readConfigStrict(configPath);
+  }
+
   await fs.mkdir(targetDir, { recursive: true });
   for (const rel of RUNTIME_FILES) {
     const src = path.join(REPO_ROOT, rel);
@@ -121,14 +127,14 @@ async function installPlugin(targetDir, configPath, skipEnable) {
     }
   }
 
-  if (!skipEnable) {
-    const cfg = await readJsonSafe(configPath);
-    const plugins = cfg.plugins && typeof cfg.plugins === "object" && !Array.isArray(cfg.plugins)
-      ? { ...cfg.plugins }
-      : {};
+  if (!skipEnable && existingCfg) {
+    const plugins =
+      existingCfg.plugins && typeof existingCfg.plugins === "object" && !Array.isArray(existingCfg.plugins)
+        ? { ...existingCfg.plugins }
+        : {};
     plugins[PLUGIN_NAME] = { enabled: true };
-    cfg.plugins = plugins;
-    await writeJsonAtomic(configPath, cfg);
+    existingCfg.plugins = plugins;
+    await writeJsonAtomic(configPath, existingCfg);
   }
 
   console.log(`Installed ${PLUGIN_NAME} to ${targetDir}`);
@@ -146,7 +152,7 @@ async function uninstallPlugin(targetDir, configPath) {
   }
 
   if (await exists(configPath)) {
-    const cfg = await readJsonSafe(configPath);
+    const cfg = await readConfigStrict(configPath);
     if (cfg.plugins && typeof cfg.plugins === "object" && !Array.isArray(cfg.plugins)) {
       const plugins = { ...cfg.plugins };
       if (PLUGIN_NAME in plugins) {
@@ -161,8 +167,13 @@ async function uninstallPlugin(targetDir, configPath) {
 
 async function statusPlugin(targetDir, configPath) {
   const installed = await exists(path.join(targetDir, "plugin.json"));
-  const cfg = await readJsonSafe(configPath);
-  const enabled = cfg.plugins?.[PLUGIN_NAME]?.enabled ?? null;
+  let enabled = null;
+  try {
+    const cfg = await readConfigStrict(configPath);
+    enabled = cfg.plugins?.[PLUGIN_NAME]?.enabled ?? null;
+  } catch {
+    enabled = "invalid_config";
+  }
   console.log(JSON.stringify({ plugin: PLUGIN_NAME, targetDir, installed, configPath, enabled }, null, 2));
 }
 

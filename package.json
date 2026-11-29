@@ -44,7 +44,8 @@
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/test.mjs",
-    "bench": "node scripts/bench-hook.mjs"
+    "bench": "node scripts/bench-hook.mjs",
+    "bench:stress": "npm run build && node scripts/stress-benchmark.mjs"
   },
   "keywords": [
     "antigravity",

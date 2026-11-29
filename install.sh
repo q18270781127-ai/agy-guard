@@ -9,18 +9,23 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 
-NODE_MAJOR="$(node -p "process.versions.node.split('.')[0]")"
+NODE_MAJOR="$(node -p "process.versions.node.split('.')[0]" 2>/dev/null || echo 0)"
+case "$NODE_MAJOR" in
+  ''|*[!0-9]*) NODE_MAJOR=0 ;;
+esac
 if [ "$NODE_MAJOR" -lt 20 ]; then
-  echo "Error: Node.js >= 20 is required (found v$(node -p "process.versions.node"))." >&2
+  echo "Error: Node.js >= 20 is required (found v$(node -p "process.versions.node" 2>/dev/null || echo unknown))." >&2
   exit 1
 fi
 
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-if [ -f "${SCRIPT_DIR}/plugin.json" ] && [ -f "${SCRIPT_DIR}/scripts/install.mjs" ]; then
-  if [ "$#" -eq 0 ]; then
-    exec node "${SCRIPT_DIR}/scripts/install.mjs" install
+if [ -f "$0" ]; then
+  SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+  if [ -f "${SCRIPT_DIR}/plugin.json" ] && [ -f "${SCRIPT_DIR}/scripts/install.mjs" ]; then
+    if [ "$#" -eq 0 ]; then
+      exec node "${SCRIPT_DIR}/scripts/install.mjs" install
+    fi
+    exec node "${SCRIPT_DIR}/scripts/install.mjs" "$@"
   fi
-  exec node "${SCRIPT_DIR}/scripts/install.mjs" "$@"
 fi
 
 if [ "$#" -gt 0 ] && [ "$1" != "install" ] && [ -f "${PLUGIN_DIR}/scripts/install.mjs" ]; then
@@ -36,6 +41,7 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
 git clone --depth 1 "$REPO_URL" "$TMP_DIR"
 if [ "$#" -eq 0 ]; then
-  exec node "${TMP_DIR}/scripts/install.mjs" install
+  node "${TMP_DIR}/scripts/install.mjs" install
+else
+  node "${TMP_DIR}/scripts/install.mjs" "$@"
 fi
-exec node "${TMP_DIR}/scripts/install.mjs" "$@"

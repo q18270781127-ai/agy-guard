@@ -4,44 +4,58 @@ import {
   type HookInputPayload,
 } from "./handler.js";
 
-function readStdinWithTimeout(timeoutMs: number): Promise<string> {
+interface StdinReadResult {
+  raw: string;
+  timedOut: boolean;
+  readError?: string;
+}
+
+function readStdinWithTimeout(timeoutMs: number): Promise<StdinReadResult> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let settled = false;
-    const finish = (text: string) => {
+    const finish = (res: StdinReadResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve(text);
+      resolve(res);
     };
-    const timer = setTimeout(() => finish(""), timeoutMs);
+    const timer = setTimeout(() => finish({ raw: "", timedOut: true, readError: "stdin timeout" }), timeoutMs);
     process.stdin.on("data", (chunk: Buffer | string) => {
       chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
     });
-    process.stdin.on("error", () => finish(""));
-    process.stdin.on("end", () => finish(Buffer.concat(chunks).toString("utf8")));
+    process.stdin.on("error", (err) => finish({ raw: "", timedOut: false, readError: String(err) }));
+    process.stdin.on("end", () =>
+      finish({ raw: Buffer.concat(chunks).toString("utf8"), timedOut: false }),
+    );
   });
 }
 
 async function runCliHook(): Promise<void> {
   const mode = process.argv[2] ?? "pre-tool-use";
-  const raw = await readStdinWithTimeout(3500);
+  const { raw, timedOut, readError } = await readStdinWithTimeout(3500);
   let payload: HookInputPayload = {};
-  try {
-    if (raw.trim()) {
+  let parseError = readError;
+
+  if (!parseError && !timedOut && raw.trim()) {
+    try {
       const parsed = JSON.parse(raw) as unknown;
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         payload = parsed as HookInputPayload;
+      } else {
+        parseError = "Hook stdin payload is not a JSON object";
       }
+    } catch (err) {
+      parseError = `Malformed hook JSON stdin: ${String(err)}`;
     }
-  } catch {
-    payload = {};
+  } else if (!parseError && mode === "pre-tool-use" && !raw.trim()) {
+    parseError = "Empty PreToolUse stdin payload";
   }
 
   const out =
     mode === "session-start"
-      ? handleSessionStartPayload(payload)
-      : handlePreToolUsePayload(payload);
+      ? handleSessionStartPayload(payload, { parseError })
+      : handlePreToolUsePayload(payload, { parseError });
 
   process.stdout.write(`${JSON.stringify(out)}\n`, () => {
     process.exit(0);

@@ -19,12 +19,12 @@ if ($__agyGuardIsFile -and $null -ne $args) {
 $__agyGuardState = @{ ExitCode = 0 }
 
 & {
-  param([string[]]$InputArgs = @(), [string]$ScriptRoot = "", [hashtable]$State)
-  $ErrorActionPreference = "Stop"
+  param([string[]]$InputArgs = @(), [string]$ScriptRoot = "", [bool]$IsFile = $false, [hashtable]$State)
+  $ErrorActionPreference = "Continue"
   $defaultRepo = "https://github.com/q18270781127-ai/agy-guard.git"
 
   if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-    Write-Error "Node.js >= 20 is required. Install Node.js first: https://nodejs.org/"
+    [Console]::Error.WriteLine("Node.js >= 20 is required. Install Node.js first: https://nodejs.org/")
     $State.ExitCode = 1
     return
   }
@@ -32,7 +32,7 @@ $__agyGuardState = @{ ExitCode = 0 }
   $nodeMajorRaw = (& node -p "process.versions.node.split('.')[0]" | Out-String).Trim()
   $nodeMajor = 0
   if ($LASTEXITCODE -ne 0 -or -not [int]::TryParse($nodeMajorRaw, [ref]$nodeMajor) -or $nodeMajor -lt 20) {
-    Write-Error "Node.js >= 20 is required."
+    [Console]::Error.WriteLine("Node.js >= 20 is required.")
     $State.ExitCode = 1
     return
   }
@@ -41,14 +41,14 @@ $__agyGuardState = @{ ExitCode = 0 }
   $hasSubcmd = ($InputArgs.Length -gt 0) -and ($subcommands -contains $InputArgs[0])
   $forwardArgs = if ($hasSubcmd) { $InputArgs } else { @("install") + $InputArgs }
 
-  $scriptDir = if (-not [string]::IsNullOrEmpty($ScriptRoot)) { $ScriptRoot } else { (Get-Location).Path }
-  $localManifest = Join-Path $scriptDir "plugin.json"
-  $localInstaller = Join-Path $scriptDir "scripts\install.mjs"
-
-  if ((Test-Path $localManifest) -and (Test-Path $localInstaller)) {
-    & node $localInstaller @forwardArgs
-    $State.ExitCode = $LASTEXITCODE
-    return
+  if ($IsFile -and -not [string]::IsNullOrEmpty($ScriptRoot)) {
+    $localManifest = Join-Path $ScriptRoot "plugin.json"
+    $localInstaller = Join-Path $ScriptRoot "scripts\install.mjs"
+    if ((Test-Path $localManifest) -and (Test-Path $localInstaller)) {
+      & node $localInstaller @forwardArgs
+      $State.ExitCode = $LASTEXITCODE
+      return
+    }
   }
 
   $installedInstaller = Join-Path $env:USERPROFILE ".gemini\config\plugins\agy-guard\scripts\install.mjs"
@@ -59,7 +59,7 @@ $__agyGuardState = @{ ExitCode = 0 }
   }
 
   if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-    Write-Error "git is required for remote installation."
+    [Console]::Error.WriteLine("git is required for remote installation.")
     $State.ExitCode = 1
     return
   }
@@ -81,7 +81,7 @@ $__agyGuardState = @{ ExitCode = 0 }
       Remove-Item -Path $tmpClone -Recurse -Force -ErrorAction SilentlyContinue
     }
   }
-} -InputArgs $__agyGuardRawArgs -ScriptRoot $__agyGuardScriptRoot -State $__agyGuardState
+} -InputArgs $__agyGuardRawArgs -ScriptRoot $__agyGuardScriptRoot -IsFile $__agyGuardIsFile -State $__agyGuardState
 
 $__exit = $__agyGuardState.ExitCode
 if ($__agyGuardIsFile) { exit $__exit }

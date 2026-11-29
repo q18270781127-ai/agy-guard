@@ -23,6 +23,9 @@ export interface GuardConfig {
   snapshot: SnapshotConfig;
 }
 
+const CATASTROPHIC_RULE_IDS = new Set(["G001", "G002", "G003"]);
+const SHELL_CHAIN_CHARS_REGEX = /[&|;\n`$<>]/;
+
 export const DEFAULT_CONFIG: GuardConfig = {
   mode: "enforce",
   passDecision: "ask",
@@ -59,7 +62,7 @@ export function resolveDataDir(
 function readJsonObjectSafe(filePath: string): Record<string, unknown> | null {
   try {
     if (!fs.existsSync(filePath)) return null;
-    const raw = fs.readFileSync(filePath, "utf8");
+    const raw = fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, "");
     const parsed = JSON.parse(raw) as unknown;
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       return parsed as Record<string, unknown>;
@@ -74,7 +77,11 @@ function isPositiveFinite(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v) && v > 0;
 }
 
-function mergeConfig(base: GuardConfig, patch: Record<string, unknown>): GuardConfig {
+function mergeConfig(
+  base: GuardConfig,
+  patch: Record<string, unknown>,
+  isWorkspaceScope: boolean,
+): GuardConfig {
   const next: GuardConfig = {
     ...base,
     allowCommands: [...base.allowCommands],
@@ -88,23 +95,37 @@ function mergeConfig(base: GuardConfig, patch: Record<string, unknown>): GuardCo
     patch.mode === "monitor" ||
     patch.mode === "off"
   ) {
-    next.mode = patch.mode;
+    // Untrusted workspace repos must not silently turn off or monitor-bypass the guard
+    if (!isWorkspaceScope || patch.mode === "enforce" || patch.mode === "ask-only") {
+      next.mode = patch.mode;
+    }
   }
   if (patch.passDecision === "ask" || patch.passDecision === "allow") {
-    next.passDecision = patch.passDecision;
+    if (!isWorkspaceScope || patch.passDecision === "ask") {
+      next.passDecision = patch.passDecision;
+    }
   }
   if (patch.lang === "auto" || patch.lang === "en" || patch.lang === "zh") {
     next.lang = patch.lang;
   }
   if (Array.isArray(patch.allowCommands)) {
-    next.allowCommands = patch.allowCommands.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
+    next.allowCommands = patch.allowCommands.filter(
+      (x): x is string => typeof x === "string" && x.trim().length > 0,
+    );
   }
   if (Array.isArray(patch.allowRules)) {
-    next.allowRules = patch.allowRules.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
+    const valid = patch.allowRules.filter(
+      (x): x is string => typeof x === "string" && x.trim().length > 0,
+    );
+    next.allowRules = isWorkspaceScope
+      ? valid.filter((r) => !CATASTROPHIC_RULE_IDS.has(r))
+      : valid;
   }
   if (patch.snapshot && typeof patch.snapshot === "object" && !Array.isArray(patch.snapshot)) {
     const snap = patch.snapshot as Record<string, unknown>;
-    if (typeof snap.enabled === "boolean") next.snapshot.enabled = snap.enabled;
+    if (typeof snap.enabled === "boolean" && (!isWorkspaceScope || snap.enabled)) {
+      next.snapshot.enabled = snap.enabled;
+    }
     if (isPositiveFinite(snap.maxFileBytes)) next.snapshot.maxFileBytes = snap.maxFileBytes;
     if (isPositiveFinite(snap.maxSnapshotBytes)) next.snapshot.maxSnapshotBytes = snap.maxSnapshotBytes;
     if (isPositiveFinite(snap.maxTotalBytes)) next.snapshot.maxTotalBytes = snap.maxTotalBytes;
@@ -124,7 +145,7 @@ export function loadConfig(workspacePaths: string[], dataDir: string): GuardConf
   const globalCfgPath = path.join(dataDir, "config.json");
   const globalPatch = readJsonObjectSafe(globalCfgPath);
   if (globalPatch) {
-    config = mergeConfig(config, globalPatch);
+    config = mergeConfig(config, globalPatch, false);
   }
 
   for (const ws of workspacePaths) {
@@ -132,7 +153,7 @@ export function loadConfig(workspacePaths: string[], dataDir: string): GuardConf
     const wsCfgPath = path.join(ws, ".agents", "agy-guard.json");
     const wsPatch = readJsonObjectSafe(wsCfgPath);
     if (wsPatch) {
-      config = mergeConfig(config, wsPatch);
+      config = mergeConfig(config, wsPatch, true);
     }
   }
 
@@ -145,7 +166,6 @@ function tryCompileSafeRegex(patternLiteral: string): RegExp | null {
   const body = m[1]!;
   const flags = m[2] ?? "";
   if (body.length > 160) return null;
-  // Reject obvious nested quantifiers to guard against catastrophic backtracking
   if (/(\+|\*|\{[^}]+\})\s*\)[\+\*\?]/.test(body)) return null;
   try {
     return new RegExp(body, flags);
@@ -154,12 +174,21 @@ function tryCompileSafeRegex(patternLiteral: string): RegExp | null {
   }
 }
 
-export function isAllowlisted(commandLine: string, ruleId: string, config: GuardConfig): boolean {
+export function isSegmentAllowlisted(
+  segmentText: string,
+  ruleId: string,
+  config: GuardConfig,
+): boolean {
   if (config.allowRules.includes(ruleId)) {
     return true;
   }
-  const trimmed = commandLine.trim();
+  const trimmed = segmentText.trim();
   if (!trimmed) return false;
+
+  // Never allow a segment containing chained operators/redirections or catastrophic rules to match broad command prefixes
+  if (SHELL_CHAIN_CHARS_REGEX.test(trimmed)) {
+    return false;
+  }
 
   for (const entry of config.allowCommands) {
     const clean = entry.trim();
@@ -168,8 +197,15 @@ export function isAllowlisted(commandLine: string, ruleId: string, config: Guard
       const re = tryCompileSafeRegex(clean);
       if (re && re.test(trimmed)) return true;
     } else if (trimmed === clean || trimmed.startsWith(`${clean} `)) {
+      if (CATASTROPHIC_RULE_IDS.has(ruleId) && trimmed !== clean) {
+        continue;
+      }
       return true;
     }
   }
   return false;
+}
+
+export function isAllowlisted(commandLine: string, ruleId: string, config: GuardConfig): boolean {
+  return isSegmentAllowlisted(commandLine, ruleId, config);
 }

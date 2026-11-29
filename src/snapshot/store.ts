@@ -2,25 +2,22 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { GuardConfig } from "../config.js";
-import { inferPlatform, isInsideWorkspace, normalizeForCompare, resolveTargetPath, type PathContext } from "../guard/paths.js";
+import {
+  inferPlatform,
+  isInsideWorkspace,
+  normalizeForCompare,
+  resolveTargetPath,
+  type PathContext,
+} from "../guard/paths.js";
 import { parseShellCommands } from "../guard/shell-parse.js";
 import { appendLog } from "../log.js";
 
 const EXCLUDED_DIRS = new Set([".git", "node_modules", "dist", "build", ".venv", ".test-dist"]);
+const MAX_DIFF_BYTES = 10 * 1024 * 1024;
+const INFLIGHT_GRACE_MS = 60_000;
 
-const DELETE_OR_MOVE_COMMANDS = new Set([
-  "rm",
-  "rm.exe",
-  "del",
-  "erase",
-  "rd",
-  "rmdir",
-  "remove-item",
-  "ri",
-  "mv",
-  "move",
-  "move-item",
-]);
+const DELETE_COMMANDS = new Set(["rm", "del", "erase", "rd", "rmdir", "remove-item", "ri"]);
+const MOVE_COMMANDS = new Set(["mv", "move", "move-item"]);
 
 export interface SnapshotFileEntry {
   rel: string;
@@ -64,12 +61,11 @@ export interface RestoreResult {
 }
 
 function getWorkspaceKey(workspaceRoot: string): string {
-  const platform = /^[a-zA-Z]:[\\/]/.test(workspaceRoot) ? "win32" : inferPlatform({
-    cwd: workspaceRoot,
-    workspacePaths: [workspaceRoot],
-    homeDir: workspaceRoot,
-  });
-  const norm = normalizeForCompare(workspaceRoot, platform);
+  const canonical = fs.existsSync(workspaceRoot) ? fs.realpathSync(workspaceRoot) : workspaceRoot;
+  const platform = /^[a-zA-Z]:[\\/]/.test(canonical)
+    ? "win32"
+    : inferPlatform({ cwd: canonical, workspacePaths: [canonical], homeDir: canonical });
+  const norm = normalizeForCompare(canonical, platform);
   return crypto.createHash("sha1").update(norm).digest("hex").slice(0, 16);
 }
 
@@ -89,14 +85,72 @@ function toPosixRel(wsRoot: string, absPath: string): string {
   return path.relative(wsRoot, absPath).replace(/\\/g, "/");
 }
 
-function isSafeRelativeChild(wsRoot: string, rel: string): string | null {
+function writeFileAtomic(destPath: string, data: Buffer | string): void {
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  const tmpPath = `${destPath}.tmp.${process.pid}.${crypto.randomBytes(3).toString("hex")}`;
+  fs.writeFileSync(tmpPath, data);
+  try {
+    fs.renameSync(tmpPath, destPath);
+  } catch {
+    try {
+      fs.copyFileSync(tmpPath, destPath);
+    } finally {
+      fs.rmSync(tmpPath, { force: true });
+    }
+  }
+}
+
+function isSafeRelativeChild(wsRoot: string, rel: string, checkSymlinks: boolean): string | null {
   if (!rel || path.isAbsolute(rel)) return null;
   const resolved = path.resolve(wsRoot, rel);
   const back = path.relative(wsRoot, resolved);
   if (!back || back === ".." || back.startsWith(`..${path.sep}`) || path.isAbsolute(back)) {
     return null;
   }
+
+  if (checkSymlinks && fs.existsSync(wsRoot)) {
+    const realWs = fs.realpathSync(wsRoot);
+    const segments = back.split(path.sep).filter(Boolean);
+    let current = wsRoot;
+    for (let i = 0; i < segments.length; i++) {
+      current = path.join(current, segments[i]!);
+      if (!fs.existsSync(current)) break;
+      try {
+        const lst = fs.lstatSync(current);
+        if (lst.isSymbolicLink()) {
+          return null;
+        }
+        // Check intermediate directory realpath containment
+        if (i < segments.length - 1 && lst.isDirectory()) {
+          const realCur = fs.realpathSync(current);
+          const relReal = path.relative(realWs, realCur);
+          if (relReal === ".." || relReal.startsWith(`..${path.sep}`) || path.isAbsolute(relReal)) {
+            return null;
+          }
+        }
+      } catch {
+        return null;
+      }
+    }
+  }
   return resolved;
+}
+
+function findOwningWorkspace(absTarget: string, wsRoots: string[]): string | null {
+  const realTarget = fs.existsSync(absTarget) ? fs.realpathSync(absTarget) : absTarget;
+  for (const root of wsRoots) {
+    const resolvedRoot = path.resolve(root);
+    const realRoot = fs.existsSync(resolvedRoot) ? fs.realpathSync(resolvedRoot) : resolvedRoot;
+    const rel = path.relative(realRoot, realTarget);
+    if (rel && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
+      return resolvedRoot;
+    }
+    const lexRel = path.relative(resolvedRoot, absTarget);
+    if (lexRel && lexRel !== ".." && !lexRel.startsWith(`..${path.sep}`) && !path.isAbsolute(lexRel)) {
+      return resolvedRoot;
+    }
+  }
+  return null;
 }
 
 function extractCommandTargets(commandLine: string, ctx: PathContext): string[] {
@@ -104,10 +158,8 @@ function extractCommandTargets(commandLine: string, ctx: PathContext): string[] 
   const targets: string[] = [];
 
   for (const cmd of cmds) {
-    if (DELETE_OR_MOVE_COMMANDS.has(cmd.executable)) {
-      const pos = cmd.positionals;
-      // For mv/move/move-item, only snapshot source(s) (or destination too if it exists and would be overwritten!)
-      for (const p of pos) {
+    if (DELETE_COMMANDS.has(cmd.executable)) {
+      for (const p of cmd.positionals) {
         let cleaned = p;
         if (cleaned.endsWith("/*") || cleaned.endsWith("\\*")) {
           cleaned = cleaned.slice(0, -2) || ".";
@@ -117,11 +169,36 @@ function extractCommandTargets(commandLine: string, ctx: PathContext): string[] 
           targets.push(resolveTargetPath(cleaned, ctx));
         }
       }
+    } else if (MOVE_COMMANDS.has(cmd.executable)) {
+      const pos = cmd.positionals;
+      if (pos.length >= 2) {
+        const sources = pos.slice(0, -1);
+        const destRaw = pos[pos.length - 1]!;
+        const destAbs = resolveTargetPath(destRaw, ctx);
+        const destIsDir = fs.existsSync(destAbs) && fs.lstatSync(destAbs).isDirectory();
+
+        for (const s of sources) {
+          if (isInsideWorkspace(s, ctx)) {
+            const srcAbs = resolveTargetPath(s, ctx);
+            targets.push(srcAbs);
+            if (destIsDir && isInsideWorkspace(destRaw, ctx)) {
+              targets.push(path.join(destAbs, path.basename(srcAbs)));
+            }
+          }
+        }
+        if (!destIsDir && isInsideWorkspace(destRaw, ctx)) {
+          targets.push(destAbs);
+        }
+      }
     } else if (cmd.executable === "git" && cmd.positionals.length >= 2) {
       const sub = cmd.positionals[0]!.toLowerCase();
       if (sub === "checkout" || sub === "restore") {
         for (const p of cmd.positionals.slice(1)) {
-          if (p === "--" || p === ".") continue;
+          if (p === "--") continue;
+          if (p === "." || p === "./" || p === "*") {
+            targets.push(path.resolve(ctx.cwd));
+            continue;
+          }
           if (isInsideWorkspace(p, ctx)) {
             const resolved = resolveTargetPath(p, ctx);
             if (fs.existsSync(resolved)) targets.push(resolved);
@@ -197,34 +274,52 @@ function collectFilesFromTarget(
   collected.set(rel, { absPath: absTarget, existed: true, bytes, size: bytes.length });
 }
 
-function getDirectorySizeBytes(dir: string): number {
-  if (!fs.existsSync(dir)) return 0;
-  let total = 0;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      total += getDirectorySizeBytes(full);
-    } else if (entry.isFile()) {
-      total += fs.statSync(full).size;
+function getBlobSizeMap(blobsRoot: string): { totalBytes: number; sizes: Map<string, number> } {
+  const sizes = new Map<string, number>();
+  let totalBytes = 0;
+  if (!fs.existsSync(blobsRoot)) return { totalBytes, sizes };
+
+  for (const shard of fs.readdirSync(blobsRoot, { withFileTypes: true })) {
+    if (!shard.isDirectory()) continue;
+    const shardDir = path.join(blobsRoot, shard.name);
+    for (const blob of fs.readdirSync(shardDir, { withFileTypes: true })) {
+      if (!blob.isFile() || blob.name.includes(".tmp.")) continue;
+      try {
+        const sz = fs.statSync(path.join(shardDir, blob.name)).size;
+        sizes.set(blob.name, sz);
+        totalBytes += sz;
+      } catch {
+        // Ignore concurrent deletion
+      }
     }
   }
-  return total;
+  return { totalBytes, sizes };
 }
 
-function makeSnapshotId(wsBucketDir: string, stepIdx?: number): string {
+function reserveUniqueSnapshotDir(wsBucketDir: string, stepIdx?: number): { id: string; snapDir: string } {
+  fs.mkdirSync(wsBucketDir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.-]/g, "");
-  const base = `${stamp}_${stepIdx ?? 0}`;
-  let candidate = base;
-  let n = 1;
-  while (fs.existsSync(path.join(wsBucketDir, candidate))) {
-    candidate = `${base}_${n++}`;
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const suffix = attempt === 0 ? "" : `_${process.pid}_${crypto.randomBytes(2).toString("hex")}`;
+    const id = `${stamp}_${stepIdx ?? 0}${suffix}`;
+    const snapDir = path.join(wsBucketDir, id);
+    try {
+      fs.mkdirSync(snapDir);
+      return { id, snapDir };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") continue;
+      throw err;
+    }
   }
-  return candidate;
+  const fallbackId = `${stamp}_${stepIdx ?? 0}_${process.pid}_${crypto.randomBytes(4).toString("hex")}`;
+  const snapDir = path.join(wsBucketDir, fallbackId);
+  fs.mkdirSync(snapDir);
+  return { id: fallbackId, snapDir };
 }
 
 export function capturePreToolSnapshot(input: CaptureSnapshotInput): string | undefined {
   if (!input.config.snapshot.enabled) return undefined;
-  const wsRoot = path.resolve(input.ctx.workspacePaths[0] ?? input.ctx.cwd);
+  const wsRoots = input.ctx.workspacePaths.length > 0 ? input.ctx.workspacePaths : [input.ctx.cwd];
   const rawTargets: string[] = [];
 
   if (input.toolName === "run_command" && input.commandLine) {
@@ -239,6 +334,9 @@ export function capturePreToolSnapshot(input: CaptureSnapshotInput): string | un
 
   if (rawTargets.length === 0) return undefined;
 
+  const primaryWsRoot =
+    findOwningWorkspace(rawTargets[0]!, wsRoots) ?? path.resolve(wsRoots[0] ?? input.ctx.cwd);
+
   const collected = new Map<string, { absPath: string; existed: boolean; bytes?: Buffer; size: number }>();
   const state: { totalBytes: number; maxSnapshotBytes: number; skippedReason?: string } = {
     totalBytes: 0,
@@ -246,9 +344,11 @@ export function capturePreToolSnapshot(input: CaptureSnapshotInput): string | un
   };
 
   for (const target of rawTargets) {
+    const owner = findOwningWorkspace(target, wsRoots) ?? primaryWsRoot;
+    if (owner !== primaryWsRoot) continue;
     collectFilesFromTarget(
       target,
-      wsRoot,
+      primaryWsRoot,
       input.config.snapshot.maxFileBytes,
       collected,
       state,
@@ -267,10 +367,10 @@ export function capturePreToolSnapshot(input: CaptureSnapshotInput): string | un
   if (collected.size === 0) return undefined;
 
   const blobsRoot = getBlobsRoot(input.dataDir);
-  let currentTotal = getDirectorySizeBytes(blobsRoot);
+  let currentTotal = getBlobSizeMap(blobsRoot).totalBytes;
   if (currentTotal + state.totalBytes > input.config.snapshot.maxTotalBytes) {
     gcSnapshots(input.dataDir, input.config);
-    currentTotal = getDirectorySizeBytes(blobsRoot);
+    currentTotal = getBlobSizeMap(blobsRoot).totalBytes;
     if (currentTotal + state.totalBytes > input.config.snapshot.maxTotalBytes) {
       appendLog(input.dataDir, {
         t: new Date().toISOString(),
@@ -282,13 +382,9 @@ export function capturePreToolSnapshot(input: CaptureSnapshotInput): string | un
     }
   }
 
-  const wsKey = getWorkspaceKey(wsRoot);
+  const wsKey = getWorkspaceKey(primaryWsRoot);
   const wsBucketDir = path.join(getSnapshotsRoot(input.dataDir), wsKey);
-  fs.mkdirSync(wsBucketDir, { recursive: true });
-
-  const id = makeSnapshotId(wsBucketDir, input.stepIdx);
-  const snapDir = path.join(wsBucketDir, id);
-  fs.mkdirSync(snapDir, { recursive: true });
+  const { id, snapDir } = reserveUniqueSnapshotDir(wsBucketDir, input.stepIdx);
 
   const entries: SnapshotFileEntry[] = [];
   for (const [rel, item] of collected.entries()) {
@@ -298,9 +394,8 @@ export function capturePreToolSnapshot(input: CaptureSnapshotInput): string | un
     }
     const sha256 = crypto.createHash("sha256").update(item.bytes).digest("hex");
     const blobPath = getBlobPath(input.dataDir, sha256);
-    fs.mkdirSync(path.dirname(blobPath), { recursive: true });
     if (!fs.existsSync(blobPath)) {
-      fs.writeFileSync(blobPath, item.bytes);
+      writeFileAtomic(blobPath, item.bytes);
     }
     entries.push({ rel, sha256, size: item.size, existed: true });
   }
@@ -308,13 +403,13 @@ export function capturePreToolSnapshot(input: CaptureSnapshotInput): string | un
   const manifest: SnapshotManifest = {
     id,
     createdAt: new Date().toISOString(),
-    workspaceRoot: wsRoot,
+    workspaceRoot: primaryWsRoot,
     conversationId: input.conversationId,
     toolName: input.toolName,
     command: input.commandLine,
     files: entries,
   };
-  fs.writeFileSync(path.join(snapDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  writeFileAtomic(path.join(snapDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   return id;
 }
 
@@ -362,7 +457,7 @@ export function diffSnapshot(workspaceRoot: string, dataDir: string, snapshotId:
   const sections: string[] = [];
 
   for (const entry of snap.files) {
-    const absTarget = isSafeRelativeChild(wsRoot, entry.rel);
+    const absTarget = isSafeRelativeChild(wsRoot, entry.rel, true);
     if (!absTarget) continue;
 
     let beforeBuf: Buffer | null = null;
@@ -373,15 +468,22 @@ export function diffSnapshot(workspaceRoot: string, dataDir: string, snapshotId:
       }
     }
 
-    const afterExists = fs.existsSync(absTarget) && fs.statSync(absTarget).isFile();
-    const afterBuf = afterExists ? fs.readFileSync(absTarget) : null;
+    let afterBuf: Buffer | null = null;
+    if (fs.existsSync(absTarget)) {
+      const lst = fs.lstatSync(absTarget);
+      if (lst.isFile() && !lst.isSymbolicLink()) {
+        if (lst.size > MAX_DIFF_BYTES) {
+          sections.push(`--- snapshot/${entry.rel}`);
+          sections.push(`+++ workspace/${entry.rel}`);
+          sections.push(`[File too large to diff: ${lst.size} bytes > ${MAX_DIFF_BYTES}]`);
+          continue;
+        }
+        afterBuf = fs.readFileSync(absTarget);
+      }
+    }
 
-    if (beforeBuf && afterBuf && beforeBuf.equals(afterBuf)) {
-      continue;
-    }
-    if (!beforeBuf && !afterBuf) {
-      continue;
-    }
+    if (beforeBuf && afterBuf && beforeBuf.equals(afterBuf)) continue;
+    if (!beforeBuf && !afterBuf) continue;
 
     sections.push(`--- snapshot/${entry.rel}`);
     sections.push(`+++ workspace/${entry.rel}`);
@@ -394,7 +496,6 @@ export function diffSnapshot(workspaceRoot: string, dataDir: string, snapshotId:
     const beforeLines = beforeBuf ? beforeBuf.toString("utf8").split(/\r?\n/) : [];
     const afterLines = afterBuf ? afterBuf.toString("utf8").split(/\r?\n/) : [];
 
-    // Compact line diff highlighting changed lines
     const maxLen = Math.max(beforeLines.length, afterLines.length);
     for (let i = 0; i < maxLen; i++) {
       const b = beforeLines[i];
@@ -457,7 +558,7 @@ export function restoreSnapshot(
   }
 
   for (const entry of selected) {
-    const absTarget = isSafeRelativeChild(wsRoot, entry.rel);
+    const absTarget = isSafeRelativeChild(wsRoot, entry.rel, true);
     if (!absTarget) {
       skipped.push(entry.rel);
       continue;
@@ -466,7 +567,7 @@ export function restoreSnapshot(
     if (!entry.existed) {
       if (fs.existsSync(absTarget)) {
         if (!opts.dryRun) {
-          fs.rmSync(absTarget, { force: true });
+          fs.rmSync(absTarget, { recursive: true, force: true });
         }
         deleted.push(entry.rel);
       } else {
@@ -488,6 +589,18 @@ export function restoreSnapshot(
 
     if (!opts.dryRun) {
       fs.mkdirSync(path.dirname(absTarget), { recursive: true });
+      try {
+        const lst = fs.lstatSync(absTarget);
+        if (lst.isSymbolicLink()) {
+          fs.unlinkSync(absTarget);
+        } else if (lst.isDirectory()) {
+          fs.rmSync(absTarget, { recursive: true, force: true });
+        } else {
+          fs.chmodSync(absTarget, 0o666);
+        }
+      } catch {
+        // Target does not exist yet
+      }
       fs.copyFileSync(blobPath, absTarget);
     }
     restored.push(entry.rel);
@@ -510,7 +623,8 @@ export function gcSnapshots(
   const snapsRoot = getSnapshotsRoot(dataDir);
   if (!fs.existsSync(snapsRoot)) return { removedSnapshots: 0, removedBlobs: 0 };
 
-  const cutoffMs = Date.now() - config.snapshot.retentionDays * 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const cutoffMs = now - config.snapshot.retentionDays * 24 * 60 * 60 * 1000;
   const allSnaps: Array<{ dirPath: string; createdMs: number; refs: Set<string> }> = [];
   let removedSnapshots = 0;
 
@@ -521,6 +635,19 @@ export function gcSnapshots(
       if (!snapEntry.isDirectory()) continue;
       const snapDir = path.join(bucketPath, snapEntry.name);
       const manifestPath = path.join(snapDir, "manifest.json");
+
+      if (!fs.existsSync(manifestPath)) {
+        // Protect concurrent in-flight snapshot writers from premature GC deletion
+        try {
+          const dirStat = fs.statSync(snapDir);
+          if (now - dirStat.mtimeMs < INFLIGHT_GRACE_MS) {
+            continue;
+          }
+        } catch {
+          continue;
+        }
+      }
+
       let createdMs = 0;
       const refs = new Set<string>();
       try {
@@ -532,6 +659,7 @@ export function gcSnapshots(
       } catch {
         createdMs = 0;
       }
+
       if (createdMs < cutoffMs) {
         fs.rmSync(snapDir, { recursive: true, force: true });
         removedSnapshots++;
@@ -541,30 +669,46 @@ export function gcSnapshots(
     }
   }
 
-  // Enforce maxTotalBytes by dropping oldest snapshots first
   const blobsRoot = getBlobsRoot(dataDir);
-  if (getDirectorySizeBytes(blobsRoot) > config.snapshot.maxTotalBytes) {
-    allSnaps.sort((a, b) => a.createdMs - b.createdMs);
-    while (allSnaps.length > 0 && getDirectorySizeBytes(blobsRoot) > config.snapshot.maxTotalBytes) {
-      const oldest = allSnaps.shift()!;
-      fs.rmSync(oldest.dirPath, { recursive: true, force: true });
-      removedSnapshots++;
+  const { totalBytes, sizes } = getBlobSizeMap(blobsRoot);
+  const refCounts = new Map<string, number>();
+  for (const s of allSnaps) {
+    for (const r of s.refs) {
+      refCounts.set(r, (refCounts.get(r) ?? 0) + 1);
     }
   }
 
-  // Sweep unreferenced blobs
-  const activeRefs = new Set<string>();
-  for (const s of allSnaps) {
-    for (const r of s.refs) activeRefs.add(r);
+  let projectedBytes = totalBytes;
+  let removedBlobs = 0;
+
+  if (projectedBytes > config.snapshot.maxTotalBytes) {
+    allSnaps.sort((a, b) => a.createdMs - b.createdMs);
+    while (allSnaps.length > 0 && projectedBytes > config.snapshot.maxTotalBytes) {
+      const oldest = allSnaps.shift()!;
+      fs.rmSync(oldest.dirPath, { recursive: true, force: true });
+      removedSnapshots++;
+      for (const sha of oldest.refs) {
+        const nextCount = (refCounts.get(sha) ?? 1) - 1;
+        refCounts.set(sha, nextCount);
+        if (nextCount <= 0) {
+          const blobPath = getBlobPath(dataDir, sha);
+          if (fs.existsSync(blobPath)) {
+            fs.rmSync(blobPath, { force: true });
+            removedBlobs++;
+          }
+          projectedBytes -= sizes.get(sha) ?? 0;
+        }
+      }
+    }
   }
 
-  let removedBlobs = 0;
+  // Sweep any remaining unreferenced blobs
   if (fs.existsSync(blobsRoot)) {
     for (const shard of fs.readdirSync(blobsRoot, { withFileTypes: true })) {
       if (!shard.isDirectory()) continue;
       const shardDir = path.join(blobsRoot, shard.name);
       for (const blob of fs.readdirSync(shardDir, { withFileTypes: true })) {
-        if (blob.isFile() && !activeRefs.has(blob.name)) {
+        if (blob.isFile() && !blob.name.includes(".tmp.") && (refCounts.get(blob.name) ?? 0) <= 0) {
           fs.rmSync(path.join(shardDir, blob.name), { force: true });
           removedBlobs++;
         }

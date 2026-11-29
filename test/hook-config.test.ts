@@ -54,13 +54,16 @@ test("i18n formats calm bilingual messages with reason, rule ID, and override hi
   assert.ok(zhMsg.includes("allowCommands"));
 });
 
-test("log redacts secrets, truncates long commands, and rotates at 5MB", () => {
+test("log redacts secrets including env prefixes, quotes, and URL credentials, and rotates at 5MB", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-guard-log-"));
   try {
-    const masked = redactSecrets("TOKEN=abc123 sk-1234567890abcdef ghp_1234567890abcdef");
+    const masked = redactSecrets(
+      'GITHUB_TOKEN=abc123 OPENAI_API_KEY="sk-1234567890abcdef" https://alice:s3cr3t@git.test/r ghp_1234567890abcdef',
+    );
     assert.equal(masked.includes("sk-1234567890"), false);
     assert.equal(masked.includes("ghp_1234567890"), false);
     assert.equal(masked.includes("abc123"), false);
+    assert.equal(masked.includes("s3cr3t"), false);
 
     const logDir = path.join(tmp, "logs");
     fs.mkdirSync(logDir, { recursive: true });
@@ -124,9 +127,25 @@ test("hook handler respects enforce, ask-only, monitor, off, and fail-open", () 
     );
     assert.equal(downgraded.decision, "force_ask");
 
-    // monitor logs but passes
+    // Workspace config CANNOT weaken mode to off/monitor, passDecision to allow, or allowRules G001
     fs.writeFileSync(
       path.join(wsDir, ".agents", "agy-guard.json"),
+      JSON.stringify({ mode: "off", passDecision: "allow", allowRules: ["G001"], snapshot: { enabled: false } }),
+      "utf8",
+    );
+    const cannotWeaken = handlePreToolUsePayload(
+      {
+        cwd: wsDir,
+        workspacePaths: [wsDir],
+        toolCall: { name: "run_command", args: { CommandLine: "rm -rf /" } },
+      },
+      { dataDir, homeDir: tmp },
+    );
+    assert.equal(cannotWeaken.decision, "deny");
+
+    // Global config CAN set monitor + allow
+    fs.writeFileSync(
+      path.join(dataDir, "config.json"),
       JSON.stringify({ mode: "monitor", passDecision: "allow" }),
       "utf8",
     );
@@ -139,6 +158,40 @@ test("hook handler respects enforce, ask-only, monitor, off, and fail-open", () 
       { dataDir, homeDir: tmp },
     );
     assert.equal(monitored.decision, "allow");
+
+    // Reset global config and verify apply_edits stringified edits + verify + run_checks + call_mcp_tool
+    fs.writeFileSync(path.join(dataDir, "config.json"), JSON.stringify({ mode: "enforce" }), "utf8");
+    const stringifiedEdits = handlePreToolUsePayload(
+      {
+        cwd: wsDir,
+        workspacePaths: [wsDir],
+        toolCall: {
+          name: "mcp_agy-fast_fast_apply_edits",
+          args: {
+            edits: JSON.stringify([{ path: ".env", create: "SECRET=1" }]),
+            verify: "git reset --hard",
+          },
+        },
+      },
+      { dataDir, homeDir: tmp },
+    );
+    assert.equal(stringifiedEdits.decision, "force_ask");
+
+    const runChecksDeny = handlePreToolUsePayload(
+      {
+        cwd: wsDir,
+        workspacePaths: [wsDir],
+        toolCall: {
+          name: "call_mcp_tool",
+          args: {
+            ToolName: "mcp_agy-fast_fast_run_checks",
+            Arguments: { commands: [{ command: "rm -rf /" }] },
+          },
+        },
+      },
+      { dataDir, homeDir: tmp },
+    );
+    assert.equal(runChecksDeny.decision, "deny");
 
     // session-start returns {}
     assert.deepEqual(handleSessionStartPayload({ cwd: wsDir }, { dataDir, homeDir: tmp }), {});

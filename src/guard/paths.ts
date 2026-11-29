@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 
 export type GuardPlatform = "win32" | "posix";
@@ -67,6 +68,24 @@ function getPathApi(platform: GuardPlatform) {
   return platform === "win32" ? path.win32 : path.posix;
 }
 
+function stripWinDeviceAndAds(raw: string, platform: GuardPlatform): string {
+  let s = raw;
+  if (platform === "win32") {
+    s = s.replace(/^\\\\\?\\/, "").replace(/^\\\\\.\\/, "");
+    // Strip NTFS Alternate Data Streams after drive letter (e.g. .env::$DATA or C:\x\.env:stream)
+    const drivePrefix = /^[a-zA-Z]:/.test(s) ? s.slice(0, 2) : "";
+    const rest = drivePrefix ? s.slice(2) : s;
+    const colonIdx = rest.indexOf(":");
+    if (colonIdx !== -1) {
+      s = drivePrefix + rest.slice(0, colonIdx);
+    }
+    if (s !== "." && s !== ".." && !/^[a-zA-Z]:\\?$/.test(s)) {
+      s = s.replace(/[. ]+$/, "");
+    }
+  }
+  return s;
+}
+
 export function normalizeForCompare(p: string, platform: GuardPlatform): string {
   const api = getPathApi(platform);
   let resolved = api.normalize(p);
@@ -93,6 +112,8 @@ export function expandPathTokens(raw: string, ctx: PathContext): string {
     .replace(/\$\{PWD\}/gi, ctx.cwd)
     .replace(/\$PWD\b/gi, ctx.cwd);
 
+  s = stripWinDeviceAndAds(s, platform);
+
   if (s === "~" || s === "~/" || s === "~\\") {
     return ctx.homeDir;
   }
@@ -113,13 +134,36 @@ export function resolveTargetPath(raw: string, ctx: PathContext): string {
   if (platform === "win32" && /^[a-zA-Z]:$/.test(expanded)) {
     return `${expanded}\\`;
   }
-  if (platform === "win32" && expanded.startsWith("/") && !expanded.startsWith("//")) {
+  if (platform === "win32" && (expanded.startsWith("/") || expanded.startsWith("\\")) && !expanded.startsWith("//") && !expanded.startsWith("\\\\")) {
     const driveMatch = /^([a-zA-Z]:)/.exec(ctx.cwd);
     if (driveMatch) {
-      return api.resolve(`${driveMatch[1]}${expanded}`);
+      return api.resolve(`${driveMatch[1]}${expanded.replace(/\//g, "\\")}`);
     }
   }
   return api.isAbsolute(expanded) ? api.normalize(expanded) : api.resolve(ctx.cwd, expanded);
+}
+
+function resolveRealPathWithMissingTail(targetPath: string): string {
+  try {
+    return fs.realpathSync(targetPath);
+  } catch {
+    const missing: string[] = [];
+    let current = targetPath;
+    while (true) {
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return targetPath;
+      }
+      missing.unshift(path.basename(current));
+      current = parent;
+      try {
+        const realBase = fs.realpathSync(current);
+        return path.join(realBase, ...missing);
+      } catch {
+        // Keep walking up to existing ancestor
+      }
+    }
+  }
 }
 
 function isInsideRoot(targetResolved: string, rootResolved: string, platform: GuardPlatform): boolean {
@@ -152,7 +196,20 @@ export function isInsideAllowedWriteRoots(raw: string, ctx: PathContext): boolea
   const resolved = resolveTargetPath(raw, ctx);
   if (!resolved) return false;
   const roots = getAllowedRoots(ctx);
-  return roots.some((root) => isStrictDescendant(resolved, root, platform));
+  if (!roots.some((root) => isStrictDescendant(resolved, root, platform))) {
+    return false;
+  }
+
+  // If the target or any existing ancestor on disk is a symlink/junction pointing outside allowed roots, reject it
+  if (platform === (process.platform === "win32" ? "win32" : "posix")) {
+    const anyRootExists = roots.some((r) => fs.existsSync(r));
+    if (anyRootExists) {
+      const realTarget = resolveRealPathWithMissingTail(resolved);
+      const realRoots = roots.map((r) => (fs.existsSync(r) ? fs.realpathSync(r) : r));
+      return realRoots.some((root) => isStrictDescendant(realTarget, root, platform));
+    }
+  }
+  return true;
 }
 
 export function isInsideWorkspace(raw: string, ctx: PathContext): boolean {
@@ -162,15 +219,28 @@ export function isInsideWorkspace(raw: string, ctx: PathContext): boolean {
   const wsRoots = (ctx.workspacePaths.length > 0 ? ctx.workspacePaths : [ctx.cwd]).map((r) =>
     resolveTargetPath(r, { ...ctx, platform }),
   );
-  return wsRoots.some((root) => isStrictDescendant(resolved, root, platform));
+  if (!wsRoots.some((root) => isStrictDescendant(resolved, root, platform))) {
+    return false;
+  }
+  if (platform === (process.platform === "win32" ? "win32" : "posix")) {
+    const anyRootExists = wsRoots.some((r) => fs.existsSync(r));
+    if (anyRootExists) {
+      const realTarget = resolveRealPathWithMissingTail(resolved);
+      const realRoots = wsRoots.map((r) => (fs.existsSync(r) ? fs.realpathSync(r) : r));
+      return realRoots.some((root) => isStrictDescendant(realTarget, root, platform));
+    }
+  }
+  return true;
 }
 
 export function isRootOrCriticalSystemPath(raw: string, ctx: PathContext): boolean {
+  const platform = inferPlatform(ctx);
   const trimmed = raw.trim().replace(/^['"]|['"]$/g, "");
   if (!trimmed) return false;
   if (
     trimmed === "/" ||
     trimmed === "/*" ||
+    trimmed === "\\" ||
     trimmed === "\\*" ||
     trimmed === "~" ||
     trimmed === "~/" ||
@@ -188,7 +258,6 @@ export function isRootOrCriticalSystemPath(raw: string, ctx: PathContext): boole
     return true;
   }
 
-  const platform = inferPlatform(ctx);
   if (platform === "win32" && /^[a-zA-Z]:([\\/]\*?)?$/.test(trimmed)) {
     return true;
   }
@@ -211,8 +280,6 @@ export function isRootOrCriticalSystemPath(raw: string, ctx: PathContext): boole
     return true;
   }
 
-  // If the target is outside all workspace roots (e.g. /etc, /usr/local, C:\Windows, ../..),
-  // recursive deletion there is critical/catastrophic.
   const insideAnyWs = wsRoots.some((ws) => isInsideRoot(normResolved, ws, platform));
   if (!insideAnyWs) {
     if (platform === "posix") {
@@ -223,14 +290,14 @@ export function isRootOrCriticalSystemPath(raw: string, ctx: PathContext): boole
       }
     } else {
       const m = /^[a-z]:\\([^\\]+)/i.exec(normResolved);
-      if (m && WIN_CRITICAL_ROOTS.has(m[1].toLowerCase())) {
+      if (m && WIN_CRITICAL_ROOTS.has(m[1]!.toLowerCase())) {
         return true;
       }
     }
     if (trimmed.startsWith("..") || normResolved.startsWith("/")) {
       return true;
     }
-    if (platform === "win32" && /^[a-zA-Z]:[\\/]/.test(trimmed)) {
+    if (platform === "win32" && (/^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\"))) {
       return true;
     }
   }
@@ -243,19 +310,18 @@ export function isSensitivePath(raw: string, ctx: PathContext): SensitivePathRes
   if (!cleaned) return { matched: false };
 
   const expanded = expandPathTokens(cleaned, ctx);
-  const forward = expanded.replace(/\\/g, "/");
-  const lower = forward.toLowerCase();
+  const forwardRaw = expanded.replace(/\\/g, "/");
+  const normalizedForward = path.posix.normalize(forwardRaw);
+  const lower = normalizedForward.toLowerCase();
   const segments = lower.split("/").filter(Boolean);
   const base = segments[segments.length - 1] ?? "";
 
   if (!base) return { matched: false };
 
-  // Public keys are non-secret
   if (base.endsWith(".pub")) {
     return { matched: false };
   }
 
-  // Safe template/example env files
   if (SAFE_ENV_SUFFIXES.has(base)) {
     return { matched: false };
   }
@@ -288,9 +354,16 @@ export function isSensitivePath(raw: string, ctx: PathContext): SensitivePathRes
     lower === ".agents/hooks.json" ||
     lower.endsWith("/.agents/agy-guard.json") ||
     lower === ".agents/agy-guard.json" ||
-    lower.endsWith("/.gemini/config/hooks.json")
+    lower.endsWith("/.agents/mcp_config.json") ||
+    lower === ".agents/mcp_config.json" ||
+    lower.includes("/.agents/plugins/") ||
+    lower.startsWith(".agents/plugins/") ||
+    base === ".mcp.json" ||
+    base === "mcp.json" ||
+    lower.includes("/.gemini/config/") ||
+    lower.endsWith("/.agy-guard/config.json")
   ) {
-    return { matched: true, label: "agent hook/guard config" };
+    return { matched: true, label: "agent/guard/MCP config" };
   }
 
   return { matched: false };

@@ -35,6 +35,7 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([
   "2024-11-05",
 ]);
 const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
+const MAX_MCP_BODY_BYTES = 16 * 1024 * 1024;
 
 export const MCP_TOOLS: McpToolDef[] = [
   {
@@ -110,14 +111,23 @@ export function handleToolCall(
     }
     const ctx: PathContext = { cwd, workspacePaths: [cwd], homeDir };
     const config = loadConfig([cwd], dataDir);
-    const match = evaluateCommand(command, ctx);
-    const result = match
-      ? {
-          decision: match.decision,
-          ruleId: match.ruleId,
-          reason: formatDecisionReason(match, config, env),
-        }
-      : { decision: config.passDecision, ruleId: null, reason: null };
+    const match = config.mode === "off" ? null : evaluateCommand(command, ctx, config);
+    const effectiveDecision =
+      match && config.mode === "ask-only"
+        ? "force_ask"
+        : match && config.mode === "monitor"
+          ? config.passDecision
+          : match
+            ? match.decision
+            : config.passDecision;
+    const result =
+      match && config.mode !== "monitor"
+        ? {
+            decision: effectiveDecision,
+            ruleId: match.ruleId,
+            reason: formatDecisionReason(match, config, env),
+          }
+        : { decision: config.passDecision, ruleId: null, reason: null };
     return { text: JSON.stringify(result, null, 2) };
   }
 
@@ -161,7 +171,6 @@ export function processJsonRpcRequest(
   const method = req.method ?? "";
   const id = req.id ?? null;
 
-  // Notifications have no id and expect no response
   if (req.id === undefined && method.startsWith("notifications/")) {
     return null;
   }
@@ -221,20 +230,37 @@ export function processJsonRpcRequest(
   };
 }
 
+function findHeaderSeparator(buf: Buffer): { idx: number; len: number } {
+  const crlf = buf.indexOf("\r\n\r\n");
+  const lf = buf.indexOf("\n\n");
+  if (crlf !== -1 && (lf === -1 || crlf < lf)) {
+    return { idx: crlf, len: 4 };
+  }
+  if (lf !== -1) {
+    return { idx: lf, len: 2 };
+  }
+  return { idx: -1, len: 0 };
+}
+
 export function startMcpStdioLoop(
   stdin: Readable = process.stdin,
   stdout: Writable = process.stdout,
   runtime: McpRuntimeContext = {},
+  exitOnClose = true,
 ): void {
   let buffer = Buffer.alloc(0);
 
-  const sendMessage = (msg: Record<string, unknown>, useContentLength: boolean) => {
+  const sendMessage = (msg: unknown, useContentLength: boolean) => {
     const json = JSON.stringify(msg);
-    if (useContentLength) {
-      const len = Buffer.byteLength(json, "utf8");
-      stdout.write(`Content-Length: ${len}\r\n\r\n${json}`);
-    } else {
-      stdout.write(`${json}\n`);
+    try {
+      if (useContentLength) {
+        const len = Buffer.byteLength(json, "utf8");
+        stdout.write(`Content-Length: ${len}\r\n\r\n${json}`);
+      } else {
+        stdout.write(`${json}\n`);
+      }
+    } catch {
+      // Ignore closed pipe write
     }
   };
 
@@ -242,9 +268,25 @@ export function startMcpStdioLoop(
     const trimmed = rawJson.trim();
     if (!trimmed) return;
     try {
-      const parsed = JSON.parse(trimmed) as JsonRpcRequest;
-      const resp = processJsonRpcRequest(parsed, runtime);
-      if (resp) sendMessage(resp, useContentLength);
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(parsed)) {
+        const responses: Record<string, unknown>[] = [];
+        for (const item of parsed) {
+          if (item && typeof item === "object") {
+            const resp = processJsonRpcRequest(item as JsonRpcRequest, runtime);
+            if (resp) responses.push(resp);
+          }
+        }
+        if (responses.length > 0) sendMessage(responses, useContentLength);
+      } else if (parsed && typeof parsed === "object") {
+        const resp = processJsonRpcRequest(parsed as JsonRpcRequest, runtime);
+        if (resp) sendMessage(resp, useContentLength);
+      } else {
+        sendMessage(
+          { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } },
+          useContentLength,
+        );
+      }
     } catch {
       sendMessage(
         { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } },
@@ -253,35 +295,82 @@ export function startMcpStdioLoop(
     }
   };
 
+  if (exitOnClose) {
+    stdout.on("error", () => process.exit(0));
+    stdin.on("end", () => process.exit(0));
+  }
+
   stdin.on("data", (chunk: Buffer | string) => {
     const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
     buffer = Buffer.concat([buffer, buf]);
 
     while (buffer.length > 0) {
-      const str = buffer.toString("utf8");
-      if (/^Content-Length:/i.test(str.trimStart())) {
-        const headerEnd = buffer.indexOf("\r\n\r\n");
-        const altHeaderEnd = headerEnd === -1 ? buffer.indexOf("\n\n") : -1;
-        const sepIdx = headerEnd !== -1 ? headerEnd : altHeaderEnd;
-        const sepLen = headerEnd !== -1 ? 4 : 2;
-        if (sepIdx === -1) break;
+      // Skip leading blank CR/LF bytes
+      let offset = 0;
+      while (offset < buffer.length && (buffer[offset] === 0x0d || buffer[offset] === 0x0a)) {
+        offset++;
+      }
+      if (offset > 0) {
+        buffer = buffer.subarray(offset);
+      }
+      if (buffer.length === 0) break;
 
-        const headerText = buffer.subarray(0, sepIdx).toString("utf8");
-        const m = /Content-Length:\s*(\d+)/i.exec(headerText);
+      // Inspect only leading bytes in latin1 (O(1)) to distinguish header framing vs NDJSON
+      const headPreview = buffer.subarray(0, Math.min(buffer.length, 512)).toString("latin1");
+      const looksLikeHeaders = /^(?:content-length|content-type|[a-z][a-z0-9-]+)\s*:/i.test(headPreview);
+
+      if (looksLikeHeaders) {
+        const sep = findHeaderSeparator(buffer);
+        if (sep.idx === -1) {
+          if (buffer.length > 8192) {
+            sendMessage(
+              { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Header too large" } },
+              true,
+            );
+            buffer = Buffer.alloc(0);
+          }
+          break;
+        }
+
+        const headerText = buffer.subarray(0, sep.idx).toString("latin1");
+        const m = /(?:^|\r?\n)content-length:\s*(\d+)/i.exec(headerText);
         if (!m) {
-          buffer = buffer.subarray(sepIdx + sepLen);
+          buffer = buffer.subarray(sep.idx + sep.len);
+          sendMessage(
+            { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Missing Content-Length" } },
+            true,
+          );
           continue;
         }
         const contentLen = Number.parseInt(m[1]!, 10);
-        const bodyStart = sepIdx + sepLen;
+        if (!Number.isFinite(contentLen) || contentLen < 0 || contentLen > MAX_MCP_BODY_BYTES) {
+          buffer = Buffer.alloc(0);
+          sendMessage(
+            { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Content-Length" } },
+            true,
+          );
+          break;
+        }
+
+        const bodyStart = sep.idx + sep.len;
         if (buffer.length < bodyStart + contentLen) break;
 
+        // Slice exact UTF-8 byte range before decoding so multi-byte characters are never split
         const body = buffer.subarray(bodyStart, bodyStart + contentLen).toString("utf8");
         buffer = buffer.subarray(bodyStart + contentLen);
         handlePayload(body, true);
       } else {
         const nlIdx = buffer.indexOf("\n");
-        if (nlIdx === -1) break;
+        if (nlIdx === -1) {
+          if (buffer.length > MAX_MCP_BODY_BYTES) {
+            buffer = Buffer.alloc(0);
+            sendMessage(
+              { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Frame too large" } },
+              false,
+            );
+          }
+          break;
+        }
         const line = buffer.subarray(0, nlIdx).toString("utf8");
         buffer = buffer.subarray(nlIdx + 1);
         handlePayload(line, false);

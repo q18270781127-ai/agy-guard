@@ -84,10 +84,18 @@ export function runCli(argv: string[], opts: CliOptions = {}): CliResult {
     }
     const ctx: PathContext = { cwd, workspacePaths: [cwd], homeDir };
     const config = loadConfig([cwd], dataDir);
-    const match = evaluateCommand(commandLine, ctx);
-    const result = match
+    const match = config.mode === "off" ? null : evaluateCommand(commandLine, ctx, config);
+    const effectiveDecision =
+      match && config.mode === "ask-only"
+        ? "force_ask"
+        : match && config.mode === "monitor"
+          ? config.passDecision
+          : match
+            ? match.decision
+            : config.passDecision;
+    const result = match && config.mode !== "monitor"
       ? {
-          decision: match.decision,
+          decision: effectiveDecision,
           ruleId: match.ruleId,
           reason: formatDecisionReason(match, config, env),
         }
@@ -95,10 +103,10 @@ export function runCli(argv: string[], opts: CliOptions = {}): CliResult {
 
     const stdout = jsonMode
       ? `${JSON.stringify(result, null, 2)}\n`
-      : match
-        ? `${match.decision.toUpperCase()} [${match.ruleId}]: ${result.reason}\n`
+      : match && config.mode !== "monitor"
+        ? `${effectiveDecision.toUpperCase()} [${match.ruleId}]: ${result.reason}\n`
         : `OK (${config.passDecision})\n`;
-    return { exitCode: match ? 2 : 0, stdout, stderr: "" };
+    return { exitCode: match && config.mode !== "monitor" ? 2 : 0, stdout, stderr: "" };
   }
 
   if (cmd === "snapshots") {
@@ -117,11 +125,12 @@ export function runCli(argv: string[], opts: CliOptions = {}): CliResult {
   }
 
   if (cmd === "diff") {
-    const id = rest.find((a) => !a.startsWith("-"));
+    const wsFlagVal = getFlagValue(rest, "--workspace");
+    const id = rest.find((a) => !a.startsWith("-") && a !== wsFlagVal);
     if (!id) {
       return { exitCode: 1, stdout: "", stderr: "Usage: agy-guard diff <id> [--workspace <dir>]\n" };
     }
-    const ws = path.resolve(getFlagValue(rest, "--workspace") ?? cwd);
+    const ws = path.resolve(wsFlagVal ?? cwd);
     try {
       const diff = diffSnapshot(ws, dataDir, id);
       return { exitCode: 0, stdout: `${diff}\n`, stderr: "" };

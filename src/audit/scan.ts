@@ -10,6 +10,9 @@ export interface AuditFile {
   content?: string;
   headBytes?: Buffer;
   isBinaryExtension: boolean;
+  oversized?: boolean;
+  sizeBytes?: number;
+  hookEvents?: Set<string>;
 }
 
 export interface AuditTarget {
@@ -24,13 +27,17 @@ export interface AuditTarget {
   ruleFiles: AuditFile[];
   skillFiles: AuditFile[];
   hookScripts: AuditFile[];
+  mcpScripts: AuditFile[];
   binaryFiles: AuditFile[];
+  oversizedFiles: AuditFile[];
 }
 
 const BINARY_EXTENSIONS = new Set([".exe", ".dll", ".so", ".dylib", ".node", ".bin"]);
 
 function isWithinRoot(rootDir: string, candidate: string): boolean {
-  const rel = path.relative(rootDir, candidate);
+  const realRoot = fs.existsSync(rootDir) ? fs.realpathSync(rootDir) : rootDir;
+  const realCandidate = fs.existsSync(candidate) ? fs.realpathSync(candidate) : candidate;
+  const rel = path.relative(realRoot, realCandidate);
   return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
@@ -39,7 +46,8 @@ function readJsonSafe(filePath: string): Record<string, unknown> | undefined {
     if (!fs.existsSync(filePath)) return undefined;
     const st = fs.lstatSync(filePath);
     if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_READ_BYTES) return undefined;
-    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
+    const raw = fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, "");
+    const parsed = JSON.parse(raw) as unknown;
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
       : undefined;
@@ -58,13 +66,15 @@ function readTextFileSafe(rootDir: string, absPath: string): AuditFile | null {
     if (st.size > MAX_READ_BYTES || isBinaryExtension) {
       const fd = fs.openSync(absPath, "r");
       try {
-        const head = Buffer.alloc(Math.min(16, st.size));
+        const head = Buffer.alloc(Math.min(64, st.size));
         fs.readSync(fd, head, 0, head.length, 0);
         return {
           relPath: path.relative(rootDir, absPath).replace(/\\/g, "/"),
           absPath,
           headBytes: head,
           isBinaryExtension,
+          oversized: st.size > MAX_READ_BYTES && !isBinaryExtension,
+          sizeBytes: st.size,
         };
       } finally {
         fs.closeSync(fd);
@@ -75,8 +85,9 @@ function readTextFileSafe(rootDir: string, absPath: string): AuditFile | null {
       relPath: path.relative(rootDir, absPath).replace(/\\/g, "/"),
       absPath,
       content: buf.toString("utf8"),
-      headBytes: buf.subarray(0, 16),
+      headBytes: buf.subarray(0, 64),
       isBinaryExtension: false,
+      sizeBytes: st.size,
     };
   } catch {
     return null;
@@ -87,8 +98,16 @@ function walkFiles(rootDir: string, startDir: string): string[] {
   if (!fs.existsSync(startDir)) return [];
   const out: string[] = [];
   const stack = [startDir];
+  const visitedRealDirs = new Set<string>();
   while (stack.length > 0) {
     const current = stack.pop()!;
+    try {
+      const realCurrent = fs.realpathSync(current);
+      if (visitedRealDirs.has(realCurrent)) continue;
+      visitedRealDirs.add(realCurrent);
+    } catch {
+      continue;
+    }
     let entries: fs.Dirent[] = [];
     try {
       entries = fs.readdirSync(current, { withFileTypes: true });
@@ -109,9 +128,43 @@ function walkFiles(rootDir: string, startDir: string): string[] {
   return out.filter((p) => isWithinRoot(rootDir, p));
 }
 
-function extractReferencedScripts(hooksObj: Record<string, unknown>, baseDir: string, rootDir: string): AuditFile[] {
+function extractScriptTokensFromCommand(cmd: string, rootDir: string): string[] {
+  const expanded = cmd
+    .replace(/\$\{PLUGIN_ROOT\}|\$PLUGIN_ROOT\b/g, rootDir)
+    .replace(/\$\{AGY_PLUGIN_ROOT\}|\$AGY_PLUGIN_ROOT\b/g, rootDir);
+  const candidates = new Set<string>();
+
+  const tokens = expanded.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
+  for (const rawTok of tokens) {
+    const tok = rawTok.replace(/^["']|["']$/g, "");
+    if (/\.(mjs|cjs|js|ts|sh|ps1|py|bat|cmd)$/i.test(tok)) {
+      candidates.add(tok);
+    }
+  }
+
+  // Also detect p.resolve(d,'dist','hook.mjs') or path literals inside `node -e "..."` bootstrappers
+  const pathJoinMatches = expanded.matchAll(/resolve\([^)]*?['"]([^'"]+)['"]\s*,\s*['"]([^'"]+\.(?:mjs|cjs|js))['"]\)/g);
+  for (const m of pathJoinMatches) {
+    if (m[1] && m[2]) {
+      candidates.add(path.join(m[1], m[2]));
+    }
+  }
+
+  const literalScripts = expanded.matchAll(/['"]([^'"\s]+\.(?:mjs|cjs|js|ts|sh|ps1|py))['"]/g);
+  for (const m of literalScripts) {
+    if (m[1]) candidates.add(m[1]);
+  }
+
+  return [...candidates];
+}
+
+function extractReferencedScripts(
+  hooksObj: Record<string, unknown>,
+  baseDir: string,
+  rootDir: string,
+): AuditFile[] {
   const found = new Map<string, AuditFile>();
-  const commands: string[] = [];
+  const commandEntries: Array<{ event: string; command: string }> = [];
 
   for (const hookConfig of Object.values(hooksObj)) {
     if (!hookConfig || typeof hookConfig !== "object") continue;
@@ -120,7 +173,7 @@ function extractReferencedScripts(hooksObj: Record<string, unknown>, baseDir: st
       const list = Array.isArray(hc[evKey]) ? hc[evKey] : [];
       for (const h of list) {
         if (h && typeof h === "object" && typeof (h as Record<string, unknown>).command === "string") {
-          commands.push((h as Record<string, unknown>).command as string);
+          commandEntries.push({ event: evKey, command: (h as Record<string, unknown>).command as string });
         }
       }
     }
@@ -133,29 +186,77 @@ function extractReferencedScripts(hooksObj: Record<string, unknown>, baseDir: st
           : [];
         for (const h of hooks) {
           if (h && typeof h === "object" && typeof (h as Record<string, unknown>).command === "string") {
-            commands.push((h as Record<string, unknown>).command as string);
+            commandEntries.push({ event: evKey, command: (h as Record<string, unknown>).command as string });
           }
         }
       }
     }
   }
 
-  for (const cmd of commands) {
-    const tokens = cmd.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
-    for (const rawTok of tokens) {
-      const tok = rawTok.replace(/^["']|["']$/g, "");
-      if (!/\.(mjs|cjs|js|ts|sh|ps1|py|bat|cmd)$/i.test(tok)) continue;
-      const candidate = path.resolve(baseDir, tok);
-      if (!isWithinRoot(rootDir, candidate)) continue;
-      if (!fs.existsSync(candidate)) continue;
-      const af = readTextFileSafe(rootDir, candidate);
-      if (af && !found.has(af.absPath)) {
-        found.set(af.absPath, af);
+  for (const entry of commandEntries) {
+    for (const tok of extractScriptTokensFromCommand(entry.command, rootDir)) {
+      for (const anchor of [baseDir, rootDir]) {
+        const candidate = path.resolve(anchor, tok);
+        if (!isWithinRoot(rootDir, candidate) || !fs.existsSync(candidate)) continue;
+        let af = found.get(candidate);
+        if (!af) {
+          const loaded = readTextFileSafe(rootDir, candidate);
+          if (!loaded) continue;
+          loaded.hookEvents = new Set<string>();
+          af = loaded;
+          found.set(candidate, af);
+        }
+        af.hookEvents?.add(entry.event);
+        break;
       }
     }
   }
 
   return [...found.values()];
+}
+
+function extractMcpScripts(mcpObj: Record<string, unknown>, rootDir: string): AuditFile[] {
+  const found = new Map<string, AuditFile>();
+  const servers = mcpObj.mcpServers;
+  if (!servers || typeof servers !== "object" || Array.isArray(servers)) return [];
+
+  for (const srvVal of Object.values(servers as Record<string, unknown>)) {
+    if (!srvVal || typeof srvVal !== "object") continue;
+    const srv = srvVal as Record<string, unknown>;
+    const args = Array.isArray(srv.args) ? srv.args.map(String) : [];
+    const cmd = typeof srv.command === "string" ? srv.command : "";
+    for (const rawTok of [cmd, ...args]) {
+      for (const tok of extractScriptTokensFromCommand(rawTok, rootDir)) {
+        const candidate = path.resolve(rootDir, tok);
+        if (!isWithinRoot(rootDir, candidate) || !fs.existsSync(candidate)) continue;
+        if (!found.has(candidate)) {
+          const af = readTextFileSafe(rootDir, candidate);
+          if (af) found.set(candidate, af);
+        }
+      }
+    }
+  }
+  return [...found.values()];
+}
+
+function hasBinaryMagic(head: Buffer | undefined, isBinExt: boolean): boolean {
+  if (!head || head.length < 4) return false;
+  // ELF
+  if (head[0] === 0x7f && head[1] === 0x45 && head[2] === 0x4c && head[3] === 0x46) return true;
+  // Mach-O 32/64/universal
+  const u32be = head.readUInt32BE(0);
+  if (u32be === 0xfeedface || u32be === 0xfeedfacf || u32be === 0xcffaedfe || u32be === 0xcefaedfe || u32be === 0xcafebabe) {
+    return true;
+  }
+  // Windows PE ("MZ" + valid e_lfanew pointing to "PE\0\0" or binary extension)
+  if (head[0] === 0x4d && head[1] === 0x5a) {
+    if (isBinExt) return true;
+    if (head.length >= 64) {
+      const peOffset = head.readUInt32LE(60);
+      if (peOffset > 0 && peOffset <= 4096) return true;
+    }
+  }
+  return false;
 }
 
 export function scanSingleRoot(
@@ -180,7 +281,9 @@ export function scanSingleRoot(
   const ruleFiles: AuditFile[] = [];
   const skillFiles: AuditFile[] = [];
   const hookScriptsMap = new Map<string, AuditFile>();
+  const mcpScriptsMap = new Map<string, AuditFile>();
   const binaryFiles: AuditFile[] = [];
+  const oversizedFiles: AuditFile[] = [];
 
   for (const relHook of ["hooks.json", path.join("hooks", "hooks.json")]) {
     const p = path.join(absRoot, relHook);
@@ -188,10 +291,12 @@ export function scanSingleRoot(
       const af = readTextFileSafe(absRoot, p);
       if (af) {
         hooksJsonFiles.push(af);
+        if (af.oversized) oversizedFiles.push(af);
         const parsed = readJsonSafe(p);
         if (parsed) {
           for (const s of extractReferencedScripts(parsed, path.dirname(p), absRoot)) {
             hookScriptsMap.set(s.absPath, s);
+            if (s.oversized) oversizedFiles.push(s);
           }
         }
       }
@@ -202,33 +307,42 @@ export function scanSingleRoot(
     const p = path.join(absRoot, relMcp);
     if (fs.existsSync(p)) {
       const af = readTextFileSafe(absRoot, p);
-      if (af) mcpConfigFiles.push(af);
+      if (af) {
+        mcpConfigFiles.push(af);
+        const parsed = readJsonSafe(p);
+        if (parsed) {
+          for (const s of extractMcpScripts(parsed, absRoot)) {
+            mcpScriptsMap.set(s.absPath, s);
+            if (s.oversized) oversizedFiles.push(s);
+          }
+        }
+      }
     }
   }
 
   for (const file of walkFiles(absRoot, path.join(absRoot, "rules"))) {
     if (file.toLowerCase().endsWith(".md")) {
       const af = readTextFileSafe(absRoot, file);
-      if (af) ruleFiles.push(af);
+      if (af) {
+        ruleFiles.push(af);
+        if (af.oversized) oversizedFiles.push(af);
+      }
     }
   }
   for (const file of walkFiles(absRoot, path.join(absRoot, "skills"))) {
     if (path.basename(file).toUpperCase() === "SKILL.MD" || file.toLowerCase().endsWith(".md")) {
       const af = readTextFileSafe(absRoot, file);
-      if (af) skillFiles.push(af);
+      if (af) {
+        skillFiles.push(af);
+        if (af.oversized) oversizedFiles.push(af);
+      }
     }
   }
 
-  // Scan whole root for executable binaries
   for (const file of walkFiles(absRoot, absRoot)) {
     const af = readTextFileSafe(absRoot, file);
     if (!af) continue;
-    const head = af.headBytes;
-    const isMagicBinary =
-      Boolean(head && head.length >= 4) &&
-      ((head![0] === 0x7f && head![1] === 0x45 && head![2] === 0x4c && head![3] === 0x46) ||
-        (head![0] === 0x4d && head![1] === 0x5a && af.isBinaryExtension));
-    if (af.isBinaryExtension || isMagicBinary) {
+    if (af.isBinaryExtension || hasBinaryMagic(af.headBytes, af.isBinaryExtension)) {
       binaryFiles.push(af);
     }
   }
@@ -245,7 +359,9 @@ export function scanSingleRoot(
     ruleFiles,
     skillFiles,
     hookScripts: [...hookScriptsMap.values()],
+    mcpScripts: [...mcpScriptsMap.values()],
     binaryFiles,
+    oversizedFiles,
   };
 }
 
@@ -271,7 +387,6 @@ export function discoverAuditTargets(opts: {
     }
   }
 
-  // Global config hooks / mcp_config
   const hasGlobalHooks = fs.existsSync(path.join(geminiCfg, "hooks.json"));
   const hasGlobalMcp = fs.existsSync(path.join(geminiCfg, "mcp_config.json"));
   if (hasGlobalHooks || hasGlobalMcp) {
@@ -281,7 +396,6 @@ export function discoverAuditTargets(opts: {
     targets.push(t);
   }
 
-  // Workspace .agents/
   if (opts.workspacePath) {
     const wsAgents = path.join(path.resolve(opts.workspacePath), ".agents");
     if (fs.existsSync(wsAgents)) {

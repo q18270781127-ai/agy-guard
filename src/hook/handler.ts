@@ -1,13 +1,11 @@
-import path from "node:path";
 import {
-  isAllowlisted,
   loadConfig,
   resolveDataDir,
   resolveHomeDir,
   type GuardConfig,
   type PassDecision,
 } from "../config.js";
-import type { PathContext } from "../guard/paths.js";
+import { resolveTargetPath, type PathContext } from "../guard/paths.js";
 import { evaluateCommand, evaluateFileWrite, type GuardMatch } from "../guard/rules.js";
 import { formatDecisionReason } from "../i18n.js";
 import { appendLog } from "../log.js";
@@ -36,6 +34,7 @@ export interface HookRuntimeOptions {
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
   dataDir?: string;
+  parseError?: string;
   onPreWriteSnapshot?: (args: {
     toolName: string;
     commandLine?: string;
@@ -65,26 +64,92 @@ function buildPathContext(payload: HookInputPayload, homeDir: string): PathConte
   return { cwd, workspacePaths, homeDir, artifactDir };
 }
 
-function extractFileTargets(toolName: string, args: Record<string, unknown>, baseCwd: string): string[] {
+function parseEditsArray(rawEdits: unknown): unknown[] {
+  if (Array.isArray(rawEdits)) return rawEdits;
+  if (typeof rawEdits === "string") {
+    try {
+      const parsed = JSON.parse(rawEdits) as unknown;
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function extractFileTargets(toolName: string, args: Record<string, unknown>, ctx: PathContext): string[] {
   if (toolName === "write_file" || toolName === "edit_file") {
     const p = args.Path ?? args.path;
     return typeof p === "string" && p.trim() ? [p] : [];
   }
   if (toolName === "mcp_agy-fast_fast_apply_edits") {
-    const editCwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd : baseCwd;
-    const edits = Array.isArray(args.edits) ? args.edits : [];
+    const editCwdRaw = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd : ctx.cwd;
+    const editCwd = resolveTargetPath(editCwdRaw, ctx);
+    const editCtx: PathContext = { ...ctx, cwd: editCwd };
+    const edits = parseEditsArray(args.edits);
     const out: string[] = [];
     for (const item of edits) {
       if (item && typeof item === "object") {
         const p = (item as Record<string, unknown>).path;
         if (typeof p === "string" && p.trim()) {
-          out.push(path.isAbsolute(p) ? p : path.resolve(editCwd, p));
+          out.push(resolveTargetPath(p, editCtx));
         }
       }
     }
     return out;
   }
   return [];
+}
+
+function extractCommandLines(toolName: string, args: Record<string, unknown>): string[] {
+  if (toolName === "run_command") {
+    const cmd = typeof args.CommandLine === "string" ? args.CommandLine.trim() : "";
+    return cmd ? [cmd] : [];
+  }
+  if (toolName === "mcp_agy-fast_fast_apply_edits") {
+    const verify = typeof args.verify === "string" ? args.verify.trim() : "";
+    return verify ? [verify] : [];
+  }
+  if (toolName === "mcp_agy-fast_fast_run_checks") {
+    const commands = Array.isArray(args.commands) ? args.commands : [];
+    const out: string[] = [];
+    for (const item of commands) {
+      if (item && typeof item === "object") {
+        const cmd = (item as Record<string, unknown>).command;
+        if (typeof cmd === "string" && cmd.trim()) {
+          out.push(cmd.trim());
+        }
+      }
+    }
+    return out;
+  }
+  return [];
+}
+
+function unwrapToolCall(payload: HookInputPayload): { toolName: string; args: Record<string, unknown> } {
+  const rawName = payload.toolCall?.name ?? "";
+  const rawArgs =
+    payload.toolCall?.args && typeof payload.toolCall.args === "object"
+      ? payload.toolCall.args
+      : {};
+  if (rawName === "call_mcp_tool") {
+    const innerName = typeof rawArgs.ToolName === "string" ? rawArgs.ToolName : rawName;
+    let innerArgs: Record<string, unknown> = {};
+    if (rawArgs.Arguments && typeof rawArgs.Arguments === "object") {
+      innerArgs = rawArgs.Arguments as Record<string, unknown>;
+    } else if (typeof rawArgs.Arguments === "string") {
+      try {
+        const parsed = JSON.parse(rawArgs.Arguments) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          innerArgs = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Ignore malformed inner args
+      }
+    }
+    return { toolName: innerName, args: innerArgs };
+  }
+  return { toolName: rawName, args: rawArgs };
 }
 
 export function handleSessionStartPayload(
@@ -106,6 +171,7 @@ export function handleSessionStartPayload(
       t: new Date().toISOString(),
       event: "SessionStart",
       mode: config.mode,
+      error: opts.parseError,
     });
   } catch (err) {
     appendLog(dataDir, {
@@ -132,34 +198,41 @@ export function handlePreToolUsePayload(
     const config = loadConfig(ctx.workspacePaths, dataDir);
     fallbackPass = config.passDecision;
 
+    if (opts.parseError) {
+      appendLog(dataDir, {
+        t: new Date().toISOString(),
+        event: "PreToolUse",
+        decision: fallbackPass,
+        mode: config.mode,
+        error: opts.parseError,
+        ms: Math.round(performance.now() - start),
+      });
+      return { decision: fallbackPass };
+    }
+
     if (config.mode === "off") {
       return { decision: config.passDecision };
     }
 
-    const toolName = payload.toolCall?.name ?? "";
-    const args = payload.toolCall?.args && typeof payload.toolCall.args === "object"
-      ? payload.toolCall.args
-      : {};
+    const { toolName, args } = unwrapToolCall(payload);
+    const commandLines = extractCommandLines(toolName, args);
+    const fileTargets = extractFileTargets(toolName, args, ctx);
 
-    let commandLine: string | undefined;
-    let fileTargets: string[] = [];
     let match: GuardMatch | null = null;
-
-    if (toolName === "run_command") {
-      commandLine = typeof args.CommandLine === "string" ? args.CommandLine : "";
-      if (commandLine) {
-        match = evaluateCommand(commandLine, ctx);
-        if (match && isAllowlisted(commandLine, match.ruleId, config)) {
-          match = null;
-        }
+    for (const cmdLine of commandLines) {
+      const m = evaluateCommand(cmdLine, ctx, config);
+      if (!m) continue;
+      if (m.decision === "deny") {
+        match = m;
+        break;
       }
-    } else {
-      fileTargets = extractFileTargets(toolName, args, ctx.cwd);
-      if (fileTargets.length > 0) {
-        match = evaluateFileWrite(fileTargets, ctx);
-        if (match && config.allowRules.includes(match.ruleId)) {
-          match = null;
-        }
+      if (!match) match = m;
+    }
+
+    if (fileTargets.length > 0 && (!match || match.decision !== "deny")) {
+      const fm = evaluateFileWrite(fileTargets, ctx);
+      if (fm && !config.allowRules.includes(fm.ruleId)) {
+        if (!match) match = fm;
       }
     }
 
@@ -183,7 +256,7 @@ export function handlePreToolUsePayload(
       const snapFn = opts.onPreWriteSnapshot ?? capturePreToolSnapshot;
       snapshotId = snapFn({
         toolName,
-        commandLine,
+        commandLine: commandLines[0],
         fileTargets,
         ctx,
         config,
@@ -200,7 +273,7 @@ export function handlePreToolUsePayload(
       decision: finalDecision,
       ruleId: match?.ruleId,
       mode: config.mode,
-      command: commandLine ?? (fileTargets.length ? fileTargets.join(", ") : undefined),
+      command: commandLines.join(" && ") || (fileTargets.length ? fileTargets.join(", ") : undefined),
       snapshotId,
       ms: Math.round(performance.now() - start),
     });

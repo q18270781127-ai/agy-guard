@@ -24,8 +24,13 @@ export function redactSecrets(input: string): string {
     .replace(/\bsk-[A-Za-z0-9_-]{10,}\b/g, "sk-[REDACTED]")
     .replace(/\bAKIA[0-9A-Z]{16}\b/g, "AKIA[REDACTED]")
     .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, "AIza[REDACTED]")
+    .replace(/\bnpm_[A-Za-z0-9]{16,}\b/g, "npm_[REDACTED]")
     .replace(/\bBearer\s+[A-Za-z0-9._-]{10,}\b/gi, "Bearer [REDACTED]")
-    .replace(/\b(token|password|secret|api_key|apikey)\s*=\s*([^\s'"]+)/gi, "$1=[REDACTED]");
+    .replace(/:\/\/([^/\s:@]+):([^/\s@]+)@/g, "://$1:[REDACTED]@")
+    .replace(
+      /([A-Za-z0-9_]*(?:token|password|passwd|secret|api_?key|private_?key))\s*([:=])\s*("[^"]*"|'[^']*'|[^\s;|&'"]+)/gi,
+      "$1$2[REDACTED]",
+    );
 }
 
 export function sanitizeCommandForLog(command: string | undefined): string | undefined {
@@ -47,9 +52,10 @@ export function appendLog(dataDir: string, entry: GuardLogEntry): void {
       if (stat.size >= MAX_LOG_BYTES) {
         const rotated = `${logFile}.1`;
         try {
-          fs.rmSync(rotated, { force: true });
-        } catch {}
-        fs.renameSync(logFile, rotated);
+          fs.renameSync(logFile, rotated);
+        } catch {
+          // Concurrent process may have already rotated or locked logFile
+        }
       }
     } catch {
       // File does not exist yet

@@ -161,6 +161,43 @@ test("snapshot store enforces quotas and GC removes expired snapshots and orphan
     const gc = gcSnapshots(dataDir, DEFAULT_CONFIG);
     assert.equal(gc.removedSnapshots, 1);
     assert.equal(listSnapshots(ws, dataDir).length, 0);
+
+    // Partial quota eviction: keep newer snapshot, drop ONLY oldest snapshot
+    fs.writeFileSync(path.join(ws, "f1.txt"), "A".repeat(600), "utf8");
+    const id1 = capturePreToolSnapshot({
+      toolName: "write_file",
+      fileTargets: ["f1.txt"],
+      ctx,
+      config: DEFAULT_CONFIG,
+      dataDir,
+      stepIdx: 10,
+    });
+    fs.writeFileSync(path.join(ws, "f2.txt"), "B".repeat(600), "utf8");
+    const id2 = capturePreToolSnapshot({
+      toolName: "write_file",
+      fileTargets: ["f2.txt"],
+      ctx,
+      config: DEFAULT_CONFIG,
+      dataDir,
+      stepIdx: 11,
+    });
+    assert.ok(id1 && id2);
+    // Backdate id1 slightly so ordering is deterministic
+    const snapsTwo = listSnapshots(ws, dataDir);
+    const s1 = snapsTwo.find((s) => s.id === id1)!;
+    const m1 = JSON.parse(fs.readFileSync(path.join(s1.dirPath, "manifest.json"), "utf8")) as Record<string, unknown>;
+    m1.createdAt = new Date(Date.now() - 60_000).toISOString();
+    fs.writeFileSync(path.join(s1.dirPath, "manifest.json"), JSON.stringify(m1), "utf8");
+
+    const quotaCfg = {
+      ...DEFAULT_CONFIG,
+      snapshot: { ...DEFAULT_CONFIG.snapshot, maxTotalBytes: 700 },
+    };
+    const gcPartial = gcSnapshots(dataDir, quotaCfg);
+    assert.equal(gcPartial.removedSnapshots, 1);
+    const remaining = listSnapshots(ws, dataDir);
+    assert.equal(remaining.length, 1);
+    assert.equal(remaining[0]?.id, id2);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -189,7 +226,7 @@ test("CLI executes check, snapshots, diff, and restore cleanly", () => {
     assert.equal(listRes.exitCode, 0);
     assert.ok(listRes.stdout.includes(snapId));
 
-    const diffRes = runCli(["diff", snapId], { cwd: ws, dataDir, homeDir: tmp });
+    const diffRes = runCli(["diff", "--workspace", ws, snapId], { cwd: tmp, dataDir, homeDir: tmp });
     assert.equal(diffRes.exitCode, 0);
     assert.ok(diffRes.stdout.includes("-before"));
 

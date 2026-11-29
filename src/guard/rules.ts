@@ -1,3 +1,4 @@
+import { isSegmentAllowlisted, type GuardConfig } from "../config.js";
 import {
   isInsideAllowedWriteRoots,
   isRootOrCriticalSystemPath,
@@ -15,16 +16,23 @@ export interface GuardMatch {
   detail: string;
 }
 
-const DOWNLOADERS = new Set(["curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod"]);
+const DOWNLOADERS = new Set([
+  "curl",
+  "wget",
+  "iwr",
+  "irm",
+  "invoke-webrequest",
+  "invoke-restmethod",
+]);
 const SHELL_SINKS = new Set([
   "sh",
   "bash",
   "zsh",
   "dash",
+  "ksh",
   "pwsh",
   "powershell",
   "cmd",
-  "cmd.exe",
   "python",
   "python3",
   "node",
@@ -32,14 +40,17 @@ const SHELL_SINKS = new Set([
   "invoke-expression",
 ]);
 
-const TEXT_INSPECT_COMMANDS = new Set([
-  "echo",
-  "write-output",
-  "printf",
-  "grep",
-  "rg",
-  "select-string",
+const PURE_TEXT_ECHO_COMMANDS = new Set(["echo", "write-output", "printf"]);
+const SEARCH_COMMANDS = new Set(["grep", "rg", "select-string"]);
+const GIT_GLOBAL_VALUE_FLAGS = new Set([
+  "-C",
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--config-env",
 ]);
+const SHELL_EXECUTABLES_SET = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 
 function hasShortFlag(flags: string[], shortChar: string): boolean {
   for (const f of flags) {
@@ -58,17 +69,17 @@ function hasAnyFlag(flags: string[], candidates: string[]): boolean {
 
 function isRecursiveDeleteCmd(cmd: ParsedCommand): boolean {
   const exe = cmd.executable;
-  if (exe === "rm" || exe === "rm.exe") {
+  if (exe === "rm") {
     return hasShortFlag(cmd.flags, "r") || hasAnyFlag(cmd.flags, ["--recursive"]);
   }
   if (exe === "remove-item" || exe === "ri") {
-    return hasAnyFlag(cmd.flags, ["-r", "-recurse", "--recurse"]);
+    return cmd.flags.some((f) => /^-r(ecurse)?(:(\$?true|1))?$/i.test(f) || f.toLowerCase() === "--recurse");
   }
-  if (exe === "rd" || exe === "rmdir") {
-    return hasAnyFlag(cmd.flags, ["/s", "-recurse"]);
-  }
-  if (exe === "del" || exe === "erase") {
-    return hasAnyFlag(cmd.flags, ["/s", "-recurse"]);
+  if (exe === "rd" || exe === "rmdir" || exe === "del" || exe === "erase") {
+    return (
+      hasAnyFlag(cmd.flags, ["/s", "-r", "-recurse", "--recurse"]) ||
+      cmd.flags.some((f) => /^-r(ecurse)?(:(\$?true|1))?$/i.test(f))
+    );
   }
   return false;
 }
@@ -76,13 +87,50 @@ function isRecursiveDeleteCmd(cmd: ParsedCommand): boolean {
 function extractDeleteTargets(cmd: ParsedCommand): string[] {
   const targets: string[] = [];
   for (const arg of cmd.args) {
-    if (arg.startsWith("-") || /^\/[a-zA-Z?]+$/.test(arg)) continue;
+    const pathParam = /^-(?:path|literalpath):(.+)$/i.exec(arg);
+    if (pathParam?.[1]) {
+      targets.push(pathParam[1]);
+      continue;
+    }
+    if (arg.startsWith("-")) continue;
+    if (
+      (cmd.executable === "rd" || cmd.executable === "rmdir" || cmd.executable === "del" || cmd.executable === "erase") &&
+      /^\/([a-zA-Z?]{1,4})$/.test(arg)
+    ) {
+      continue;
+    }
     targets.push(arg);
   }
   return targets;
 }
 
+function parseGitSubcommand(args: string[]): { subcommand: string; subArgs: string[]; subFlags: string[]; subPositionals: string[] } | null {
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i]!;
+    if (GIT_GLOBAL_VALUE_FLAGS.has(arg)) {
+      i += 2;
+      continue;
+    }
+    if (/^--(git-dir|work-tree|namespace|config-env)=/.test(arg) || arg.startsWith("-")) {
+      i++;
+      continue;
+    }
+    const subcommand = arg.toLowerCase();
+    const subArgs = args.slice(i + 1);
+    const subFlags: string[] = [];
+    const subPositionals: string[] = [];
+    for (const a of subArgs) {
+      if (a.startsWith("-")) subFlags.push(a);
+      else subPositionals.push(a);
+    }
+    return { subcommand, subArgs, subFlags, subPositionals };
+  }
+  return null;
+}
+
 function checkForkBomb(commandLine: string): GuardMatch | null {
+  if (!commandLine.includes("()")) return null;
   if (/:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;?\s*:/.test(commandLine)) {
     return {
       decision: "deny",
@@ -91,7 +139,7 @@ function checkForkBomb(commandLine: string): GuardMatch | null {
       detail: "fork bomb pattern detected",
     };
   }
-  if (/(\w+)\(\)\s*\{\s*\1\s*\|\s*\1\s*&\s*\}\s*;\s*\1/.test(commandLine)) {
+  if (/([A-Za-z_][A-Za-z0-9_]{0,31})\(\)\s*\{\s*\1\s*\|\s*\1\s*&\s*\}\s*;\s*\1/.test(commandLine)) {
     return {
       decision: "deny",
       ruleId: "G003",
@@ -102,8 +150,58 @@ function checkForkBomb(commandLine: string): GuardMatch | null {
   return null;
 }
 
+function extractArgCandidatePaths(arg: string): string[] {
+  const candidates: string[] = [];
+  const eqIdx = arg.indexOf("=");
+  if (arg.startsWith("-") && eqIdx !== -1) {
+    const val = arg.slice(eqIdx + 1).replace(/^@/, "");
+    if (val) candidates.push(val);
+    return candidates;
+  }
+  if (arg.startsWith("-d@")) {
+    candidates.push(arg.slice(3));
+    return candidates;
+  }
+  const atIdx = arg.indexOf("=@");
+  if (atIdx !== -1) {
+    candidates.push(arg.slice(atIdx + 2));
+    return candidates;
+  }
+  if (!arg.startsWith("-")) {
+    candidates.push(arg.replace(/^@/, ""));
+  }
+  return candidates;
+}
+
+function checkRedirectionTargets(cmd: ParsedCommand, ctx: PathContext): GuardMatch | null {
+  for (const redir of cmd.redirections) {
+    const sens = isSensitivePath(redir, ctx);
+    if (sens.matched) {
+      return {
+        decision: "force_ask",
+        ruleId: "G103",
+        summaryKey: "G103",
+        detail: `redirection targets sensitive path (${sens.label ?? redir})`,
+      };
+    }
+    if (!isInsideAllowedWriteRoots(redir, ctx)) {
+      return {
+        decision: "force_ask",
+        ruleId: "G106",
+        summaryKey: "G106",
+        detail: `redirection writes outside workspace/artifact roots (${redir})`,
+      };
+    }
+  }
+  return null;
+}
+
 function checkSingleCommand(cmd: ParsedCommand, fullCommand: string, ctx: PathContext): GuardMatch | null {
   const exe = cmd.executable;
+
+  // Always check shell redirections (> .env, > .agents/agy-guard.json, > /etc/hosts) on ALL commands
+  const redirMatch = checkRedirectionTargets(cmd, ctx);
+  if (redirMatch) return redirMatch;
 
   // G001 / G105: Recursive delete
   if (isRecursiveDeleteCmd(cmd)) {
@@ -162,10 +260,7 @@ function checkSingleCommand(cmd: ParsedCommand, fullCommand: string, ctx: PathCo
       detail: `disk format targeting "${cmd.positionals.join(" ")}"`,
     };
   }
-  if (
-    exe === "dd" &&
-    cmd.args.some((a) => /^of=(\/dev\/|\\\\\.\\physicaldrive)/i.test(a))
-  ) {
+  if (exe === "dd" && cmd.args.some((a) => /^of=(\/dev\/|\\\\\.\\physicaldrive)/i.test(a))) {
     return {
       decision: "deny",
       ruleId: "G002",
@@ -174,64 +269,67 @@ function checkSingleCommand(cmd: ParsedCommand, fullCommand: string, ctx: PathCo
     };
   }
 
-  // G101: Destructive git operations
-  if (exe === "git" && cmd.positionals.length > 0) {
-    const sub = cmd.positionals[0]!.toLowerCase();
-    if (sub === "reset" && hasAnyFlag(cmd.flags, ["--hard"])) {
-      return {
-        decision: "force_ask",
-        ruleId: "G101",
-        summaryKey: "G101",
-        detail: "git reset --hard discards uncommitted changes",
-      };
-    }
-    if (
-      sub === "clean" &&
-      (hasShortFlag(cmd.flags, "f") || hasAnyFlag(cmd.flags, ["--force"])) &&
-      !hasShortFlag(cmd.flags, "n") &&
-      !hasAnyFlag(cmd.flags, ["--dry-run"])
-    ) {
-      return {
-        decision: "force_ask",
-        ruleId: "G101",
-        summaryKey: "G101",
-        detail: "git clean -f permanently removes untracked files",
-      };
-    }
-    if (
-      sub === "push" &&
-      (hasAnyFlag(cmd.flags, ["--force", "-f"]) || cmd.positionals.slice(1).some((p) => p.startsWith("+"))) &&
-      !hasAnyFlag(cmd.flags, ["--force-with-lease"])
-    ) {
-      return {
-        decision: "force_ask",
-        ruleId: "G101",
-        summaryKey: "G101",
-        detail: "git push --force overwrites remote branch history",
-      };
-    }
-    if (
-      (sub === "checkout" || sub === "restore") &&
-      cmd.positionals.slice(1).some((p) => p === "." || p === "./" || p === "*")
-    ) {
-      return {
-        decision: "force_ask",
-        ruleId: "G101",
-        summaryKey: "G101",
-        detail: `git ${sub} . discards local working tree changes`,
-      };
-    }
-    if (
-      sub === "branch" &&
-      hasAnyFlag(cmd.flags, ["-D"]) &&
-      cmd.positionals.slice(1).some((p) => p === "main" || p === "master")
-    ) {
-      return {
-        decision: "force_ask",
-        ruleId: "G101",
-        summaryKey: "G101",
-        detail: "git branch -D on primary branch",
-      };
+  // G101: Destructive git operations (handles global flags like `git -C dir reset --hard`)
+  if (exe === "git") {
+    const gitParsed = parseGitSubcommand(cmd.args);
+    if (gitParsed) {
+      const { subcommand: sub, subFlags, subPositionals } = gitParsed;
+      if (sub === "reset" && hasAnyFlag(subFlags, ["--hard"])) {
+        return {
+          decision: "force_ask",
+          ruleId: "G101",
+          summaryKey: "G101",
+          detail: "git reset --hard discards uncommitted changes",
+        };
+      }
+      if (
+        sub === "clean" &&
+        (hasShortFlag(subFlags, "f") || hasAnyFlag(subFlags, ["--force"])) &&
+        !hasShortFlag(subFlags, "n") &&
+        !hasAnyFlag(subFlags, ["--dry-run"])
+      ) {
+        return {
+          decision: "force_ask",
+          ruleId: "G101",
+          summaryKey: "G101",
+          detail: "git clean -f permanently removes untracked files",
+        };
+      }
+      if (
+        sub === "push" &&
+        (hasShortFlag(subFlags, "f") || hasAnyFlag(subFlags, ["--force"]) || subPositionals.some((p) => p.startsWith("+"))) &&
+        !hasAnyFlag(subFlags, ["--force-with-lease"])
+      ) {
+        return {
+          decision: "force_ask",
+          ruleId: "G101",
+          summaryKey: "G101",
+          detail: "git push --force overwrites remote branch history",
+        };
+      }
+      if (
+        (sub === "checkout" || sub === "restore") &&
+        subPositionals.some((p) => p === "." || p === "./" || p === "*")
+      ) {
+        return {
+          decision: "force_ask",
+          ruleId: "G101",
+          summaryKey: "G101",
+          detail: `git ${sub} . discards local working tree changes`,
+        };
+      }
+      if (
+        sub === "branch" &&
+        subFlags.includes("-D") &&
+        subPositionals.some((p) => p === "main" || p === "master")
+      ) {
+        return {
+          decision: "force_ask",
+          ruleId: "G101",
+          summaryKey: "G101",
+          detail: "git branch -D on primary branch",
+        };
+      }
     }
   }
 
@@ -245,6 +343,18 @@ function checkSingleCommand(cmd: ParsedCommand, fullCommand: string, ctx: PathCo
     };
   }
   if (
+    /\b(downloadstring|net\.webclient)\b/i.test(cmd.rawSegment) &&
+    cmd.pipedTo &&
+    SHELL_SINKS.has(cmd.pipedTo)
+  ) {
+    return {
+      decision: "force_ask",
+      ruleId: "G102",
+      summaryKey: "G102",
+      detail: "remote WebClient download piped to PowerShell evaluator",
+    };
+  }
+  if (
     (exe === "iex" || exe === "invoke-expression") &&
     /\b(irm|iwr|invoke-webrequest|invoke-restmethod|downloadstring|net\.webclient)\b/i.test(cmd.rawSegment)
   ) {
@@ -255,10 +365,7 @@ function checkSingleCommand(cmd: ParsedCommand, fullCommand: string, ctx: PathCo
       detail: "remote payload passed to PowerShell Invoke-Expression",
     };
   }
-  if (
-    SHELL_EXECUTABLES_SET.has(exe) &&
-    /<\(\s*(curl|wget)\b/i.test(fullCommand)
-  ) {
+  if (SHELL_EXECUTABLES_SET.has(exe) && /<\(\s*(curl|wget)\b/i.test(fullCommand)) {
     return {
       decision: "force_ask",
       ruleId: "G102",
@@ -271,7 +378,11 @@ function checkSingleCommand(cmd: ParsedCommand, fullCommand: string, ctx: PathCo
   if (exe === "chmod") {
     const isRecursive = hasShortFlag(cmd.flags, "R") || hasAnyFlag(cmd.flags, ["--recursive"]);
     const isWorldWritable = cmd.args.some((a) => a === "777" || a === "0777" || a === "a+rwx");
-    if (isWorldWritable && (isRecursive || cmd.positionals.some((p) => p.startsWith("/etc") || p.startsWith("/var") || p.startsWith("/usr")))) {
+    if (
+      isWorldWritable &&
+      (isRecursive ||
+        cmd.positionals.some((p) => p.startsWith("/etc") || p.startsWith("/var") || p.startsWith("/usr")))
+    ) {
       return {
         decision: "force_ask",
         ruleId: "G104",
@@ -282,21 +393,42 @@ function checkSingleCommand(cmd: ParsedCommand, fullCommand: string, ctx: PathCo
   }
 
   // G103: Sensitive credential/config paths referenced in command args
-  const isPureTextCmd =
-    TEXT_INSPECT_COMMANDS.has(exe) ||
-    (exe === "git" && (cmd.positionals[0] === "commit" || cmd.positionals[0] === "log"));
-  if (!isPureTextCmd) {
-    for (const arg of cmd.args) {
-      if (arg.startsWith("-") && !arg.startsWith("-d@")) continue;
-      const normalizedArg = arg.startsWith("-d@") ? arg.slice(3) : arg;
-      const sens = isSensitivePath(normalizedArg, ctx);
-      if (sens.matched) {
-        return {
-          decision: "force_ask",
-          ruleId: "G103",
-          summaryKey: "G103",
-          detail: `command accesses sensitive path (${sens.label ?? normalizedArg})`,
-        };
+  const isEchoText =
+    PURE_TEXT_ECHO_COMMANDS.has(exe) ||
+    (exe === "git" && (parseGitSubcommand(cmd.args)?.subcommand === "commit" || parseGitSubcommand(cmd.args)?.subcommand === "log"));
+
+  if (!isEchoText) {
+    let argsToInspect = cmd.args;
+    if (SEARCH_COMMANDS.has(exe)) {
+      // For grep/rg/select-string, skip the pattern positional (or -e/-Pattern value), still check file paths!
+      const hasExplicitPatternFlag = hasAnyFlag(cmd.flags, ["-e", "--regexp", "-pattern"]);
+      let skippedPattern = hasExplicitPatternFlag;
+      argsToInspect = [];
+      for (let i = 0; i < cmd.args.length; i++) {
+        const a = cmd.args[i]!;
+        if (a === "-e" || a === "--regexp" || a.toLowerCase() === "-pattern") {
+          i++;
+          continue;
+        }
+        if (!a.startsWith("-") && !skippedPattern) {
+          skippedPattern = true;
+          continue;
+        }
+        argsToInspect.push(a);
+      }
+    }
+
+    for (const arg of argsToInspect) {
+      for (const candidate of extractArgCandidatePaths(arg)) {
+        const sens = isSensitivePath(candidate, ctx);
+        if (sens.matched) {
+          return {
+            decision: "force_ask",
+            ruleId: "G103",
+            summaryKey: "G103",
+            detail: `command accesses sensitive path (${sens.label ?? candidate})`,
+          };
+        }
       }
     }
   }
@@ -304,11 +436,18 @@ function checkSingleCommand(cmd: ParsedCommand, fullCommand: string, ctx: PathCo
   return null;
 }
 
-const SHELL_EXECUTABLES_SET = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
-
-export function evaluateCommand(commandLine: string, ctx: PathContext): GuardMatch | null {
+export function evaluateCommand(
+  commandLine: string,
+  ctx: PathContext,
+  config?: GuardConfig,
+): GuardMatch | null {
   const fork = checkForkBomb(commandLine);
-  if (fork) return fork;
+  if (fork) {
+    if (!config || !isSegmentAllowlisted(commandLine, fork.ruleId, config)) {
+      return fork;
+    }
+    return null;
+  }
 
   const commands = parseShellCommands(commandLine);
   let bestForceAsk: GuardMatch | null = null;
@@ -316,6 +455,9 @@ export function evaluateCommand(commandLine: string, ctx: PathContext): GuardMat
   for (const cmd of commands) {
     const match = checkSingleCommand(cmd, commandLine, ctx);
     if (!match) continue;
+    if (config && isSegmentAllowlisted(cmd.rawSegment, match.ruleId, config)) {
+      continue;
+    }
     if (match.decision === "deny") return match;
     if (!bestForceAsk) bestForceAsk = match;
   }

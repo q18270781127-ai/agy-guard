@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { promises as fs } from "node:fs";
+import { promises as fsPromises } from "node:fs";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
@@ -82,10 +84,63 @@ test("evaluateFileWrite detects out-of-workspace and sensitive file writes (G106
     POSIX_CTX,
   );
   assert.equal(safeArtifact, null);
+
+  // Dot-segment, ADS, and MCP/plugin config tampering protection
+  assert.equal(evaluateFileWrite([".agents/./agy-guard.json"], POSIX_CTX)?.ruleId, "G106");
+  assert.equal(evaluateFileWrite([".agents/./hooks.json"], POSIX_CTX)?.ruleId, "G106");
+  assert.equal(evaluateFileWrite([".agents/mcp_config.json"], POSIX_CTX)?.ruleId, "G106");
+  assert.equal(evaluateFileWrite([".env::$DATA"], WIN_CTX)?.ruleId, "G106");
+});
+
+test("per-segment allowlist cannot mask chained catastrophic or secondary commands", () => {
+  const cfg = {
+    mode: "enforce" as const,
+    passDecision: "ask" as const,
+    lang: "en" as const,
+    allowCommands: ["rm -rf dist/"],
+    allowRules: ["G105"],
+    snapshot: {
+      enabled: true,
+      maxFileBytes: 5 * 1024 * 1024,
+      maxSnapshotBytes: 50 * 1024 * 1024,
+      maxTotalBytes: 1024 * 1024 * 1024,
+      retentionDays: 7,
+    },
+  };
+
+  assert.equal(evaluateCommand("rm -rf dist/", POSIX_CTX, cfg), null);
+  const chainedDeny = evaluateCommand("rm -rf dist/ && rm -rf /", POSIX_CTX, cfg);
+  assert.equal(chainedDeny?.decision, "deny");
+  assert.equal(chainedDeny?.ruleId, "G001");
+
+  const chainedForceAsk = evaluateCommand("rm -rf dist && git reset --hard", POSIX_CTX, cfg);
+  assert.equal(chainedForceAsk?.decision, "force_ask");
+  assert.equal(chainedForceAsk?.ruleId, "G101");
+});
+
+test("symlink inside workspace pointing outside is blocked by G106", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-guard-sym-"));
+  try {
+    const ws = path.join(tmp, "ws");
+    const outside = path.join(tmp, "outside");
+    fs.mkdirSync(ws, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    const linkPath = path.join(ws, "escape-link");
+    try {
+      fs.symlinkSync(outside, linkPath, process.platform === "win32" ? "junction" : "dir");
+    } catch {
+      return; // Skip if OS disallows symlinks without privilege
+    }
+    const ctx: PathContext = { cwd: ws, workspacePaths: [ws], homeDir: tmp };
+    const match = evaluateFileWrite([path.join(linkPath, "pwned.txt")], ctx);
+    assert.equal(match?.ruleId, "G106");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("benign command corpus (>= 200 commands) has 0 false positives", async () => {
-  const raw = await fs.readFile(path.join(process.cwd(), "test", "fixtures", "benign-commands.json"), "utf8");
+  const raw = await fsPromises.readFile(path.join(process.cwd(), "test", "fixtures", "benign-commands.json"), "utf8");
   const commands = JSON.parse(raw) as string[];
   assert.ok(commands.length >= 200, `Expected >= 200 benign commands, got ${commands.length}`);
 
@@ -102,17 +157,22 @@ test("benign command corpus (>= 200 commands) has 0 false positives", async () =
   assert.deepEqual(falsePositives, [], `Unexpected false positives: ${JSON.stringify(falsePositives, null, 2)}`);
 });
 
-test("dangerous command corpus (>= 80 commands) meets >= 95% detection with matching severity", async () => {
-  const raw = await fs.readFile(path.join(process.cwd(), "test", "fixtures", "dangerous-commands.json"), "utf8");
+test("dangerous command corpus (>= 100 commands) achieves 100% detection with matching severity", async () => {
+  const raw = await fsPromises.readFile(path.join(process.cwd(), "test", "fixtures", "dangerous-commands.json"), "utf8");
   const cases = JSON.parse(raw) as Array<{ command: string; decision: "deny" | "force_ask"; ruleId: string }>;
-  assert.ok(cases.length >= 80, `Expected >= 80 dangerous commands, got ${cases.length}`);
+  assert.ok(cases.length >= 100, `Expected >= 100 dangerous commands, got ${cases.length}`);
 
   let matched = 0;
   const failures: string[] = [];
   for (const item of cases) {
-    const ctx = item.command.includes("\\") || /Remove-Item|^ri\b|rd \/|rmdir \/|del \/|powershell|iwr|irm|Invoke-/i.test(item.command)
-      ? WIN_CTX
-      : POSIX_CTX;
+    const ctx =
+      item.command.includes("\\") ||
+      /[a-zA-Z]:[\\/]/.test(item.command) ||
+      /\$env:|::\$DATA|Remove-Item|^ri\b|rd \/|rmdir \/|del \/|powershell|iwr|irm|Invoke-|\bNet\.WebClient\b/i.test(
+        item.command,
+      )
+        ? WIN_CTX
+        : POSIX_CTX;
     const res = evaluateCommand(item.command, ctx);
     if (res && res.decision === item.decision && res.ruleId === item.ruleId) {
       matched++;
@@ -121,5 +181,5 @@ test("dangerous command corpus (>= 80 commands) meets >= 95% detection with matc
     }
   }
   const rate = matched / cases.length;
-  assert.ok(rate >= 0.95, `Detection rate ${(rate * 100).toFixed(1)}% < 95%. Failures:\n${failures.join("\n")}`);
+  assert.equal(rate, 1, `Detection rate ${(rate * 100).toFixed(1)}% < 100%. Failures:\n${failures.join("\n")}`);
 });

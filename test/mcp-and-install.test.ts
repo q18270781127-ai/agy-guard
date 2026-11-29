@@ -55,16 +55,71 @@ test("bundled dist/mcp-server.mjs handles both newline-JSON and Content-Length f
   const parsed1 = JSON.parse(res1.stdout.trim()) as { id: number; result: unknown };
   assert.equal(parsed1.id, 10);
 
-  // 2. Content-Length framing
-  const body = JSON.stringify({ jsonrpc: "2.0", id: 20, method: "tools/list" });
-  const framed = `Content-Length: ${Buffer.byteLength(body, "utf8")}\r\n\r\n${body}`;
+  // 2. Content-Length framing with Content-Type header first & multi-byte CJK
+  const body = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 20,
+    method: "tools/call",
+    params: { name: "agy_guard_check", arguments: { command: "echo 你好世界" } },
+  });
+  const framed =
+    `Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n` +
+    `Content-Length: ${Buffer.byteLength(body, "utf8")}\r\n\r\n${body}`;
   const res2 = spawnSync(process.execPath, [mcpBundle], {
     input: framed,
     encoding: "utf8",
   });
   assert.equal(res2.status, 0);
   assert.ok(res2.stdout.includes("Content-Length:"));
-  assert.ok(res2.stdout.includes("agy_guard_audit"));
+  const bodyPart = res2.stdout.split("\r\n\r\n")[1] ?? "";
+  const parsed2 = JSON.parse(bodyPart) as { result: { content: Array<{ text: string }> } };
+  assert.ok(parsed2.result.content[0]?.text.includes('"decision"'));
+
+  // 3. JSON-RPC batch array
+  const batchReq = JSON.stringify([
+    { jsonrpc: "2.0", id: 30, method: "ping" },
+    { jsonrpc: "2.0", id: 31, method: "tools/list" },
+  ]);
+  const res3 = spawnSync(process.execPath, [mcpBundle], {
+    input: `${batchReq}\n`,
+    encoding: "utf8",
+  });
+  assert.equal(res3.status, 0);
+  const parsedBatch = JSON.parse(res3.stdout.trim()) as Array<{ id: number }>;
+  assert.equal(parsedBatch.length, 2);
+});
+
+test("scripts/install.mjs preserves UTF-8 BOM config.json and refuses to clobber malformed config.json", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-guard-bom-"));
+  try {
+    const targetDir = path.join(tmp, "plugins", "agy-guard");
+    const configPath = path.join(tmp, "config.json");
+    const installer = path.join(process.cwd(), "scripts", "install.mjs");
+
+    // UTF-8 BOM + existing user settings preserved
+    fs.writeFileSync(configPath, `\uFEFF${JSON.stringify({ theme: "dark", plugins: { other: { enabled: true } } })}`, "utf8");
+    const okInstall = spawnSync(process.execPath, [installer, "install", "--target", targetDir, "--config", configPath], {
+      encoding: "utf8",
+    });
+    assert.equal(okInstall.status, 0, okInstall.stderr);
+    const merged = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
+      theme: string;
+      plugins: Record<string, { enabled: boolean }>;
+    };
+    assert.equal(merged.theme, "dark");
+    assert.equal(merged.plugins.other?.enabled, true);
+    assert.equal(merged.plugins["agy-guard"]?.enabled, true);
+
+    // Malformed config.json must fail instead of wiping user's file
+    fs.writeFileSync(configPath, "{ broken json", "utf8");
+    const failInstall = spawnSync(process.execPath, [installer, "install", "--target", targetDir, "--config", configPath], {
+      encoding: "utf8",
+    });
+    assert.notEqual(failInstall.status, 0);
+    assert.equal(fs.readFileSync(configPath, "utf8"), "{ broken json");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("scripts/install.mjs cleanly installs, reports status, and uninstalls in isolated temp dir", () => {
