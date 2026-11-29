@@ -20,18 +20,18 @@ Follows TDD workflow (`conductor/workflow.md`): write failing tests first, imple
 
 ## Phase 2: Shell Command Parser, Path Classifier & Guard Rule Engine
 
-- [ ] Task: Implement cross-platform path classifier (`src/guard/paths.ts`)
-  - [ ] Write unit tests for workspace containment, home/root/drive-root detection, and sensitive credential paths (`~/.ssh`, `.env`, `.aws/credentials`, `.npmrc`, `id_rsa*`) across Windows and POSIX
-  - [ ] Implement `src/guard/paths.ts`
-- [ ] Task: Implement shell command parser (`src/guard/shell-parse.ts`)
-  - [ ] Write unit tests covering `sh`/`bash`, `cmd`, and PowerShell command chains (`&&`, `||`, `;`, `|`), quoting, flags, and target extraction
-  - [ ] Implement `src/guard/shell-parse.ts`
-- [ ] Task: Implement Guard rule engine (`src/guard/rules.ts`)
-  - [ ] Write unit tests for rules `G001`–`G003` (`deny`) and `G101`–`G106` (`force_ask`)
-  - [ ] Build benign command corpus (`test/fixtures/benign-commands.json`, ≥ 200 commands) and verify 0 false positives
-  - [ ] Build dangerous command corpus (`test/fixtures/dangerous-commands.json`, ≥ 80 commands) and verify ≥ 95% detection
-  - [ ] Implement `src/guard/rules.ts`
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Implement cross-platform path classifier (`src/guard/paths.ts`)
+  - [x] Write unit tests for workspace containment, home/root/drive-root detection, and sensitive credential paths (`~/.ssh`, `.env`, `.aws/credentials`, `.npmrc`, `id_rsa*`) across Windows and POSIX
+  - [x] Implement `src/guard/paths.ts`
+- [x] Task: Implement shell command parser (`src/guard/shell-parse.ts`)
+  - [x] Write unit tests covering `sh`/`bash`, `cmd`, and PowerShell command chains (`&&`, `||`, `;`, `|`), quoting, flags, and target extraction
+  - [x] Implement `src/guard/shell-parse.ts`
+- [x] Task: Implement Guard rule engine (`src/guard/rules.ts`)
+  - [x] Write unit tests for rules `G001`–`G003` (`deny`) and `G101`–`G106` (`force_ask`)
+  - [x] Build benign command corpus (`test/fixtures/benign-commands.json`, ≥ 200 commands) and verify 0 false positives
+  - [x] Build dangerous command corpus (`test/fixtures/dangerous-commands.json`, ≥ 80 commands) and verify ≥ 95% detection
+  - [x] Implement `src/guard/rules.ts`
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
 ---
 
