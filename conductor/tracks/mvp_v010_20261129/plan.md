@@ -6,15 +6,15 @@ Follows TDD workflow (`conductor/workflow.md`): write failing tests first, imple
 
 ## Phase 1: Project Scaffolding, Build Pipeline, CI Skeleton & Security Self-Test
 
-- [ ] Task: Initialize TypeScript + Node 20 ESM project configuration
-  - [ ] Create `package.json` (zero runtime dependencies; `devDependencies`: `typescript`, `esbuild`, `@types/node`; scripts: `build`, `typecheck`, `test`, `bench`)
-  - [ ] Create `tsconfig.json` (`strict: true`, `target: ES2022`, `module: NodeNext`)
-  - [ ] Create `scripts/build.mjs` to bundle `dist/hook.mjs`, `dist/mcp-server.mjs`, `dist/cli.mjs` (unminified ESM) and compile tests to `.test-dist/`
-- [ ] Task: Add security self-test (no network / no subprocess)
-  - [ ] Write `test/security-self-check.test.ts` verifying `src/` and `dist/` contain no `child_process`, `node:net`, `node:http`, `node:https`, `node:tls`, `node:dns`, `dgram`, or `fetch(`
-  - [ ] Create minimal placeholder entrypoints so `build` and `test` execute end-to-end
-- [ ] Task: Create GitHub Actions CI skeleton (`.github/workflows/ci.yml`) across Ubuntu/macOS/Windows × Node 20/22
-- [ ] Task: Phase Verification & Checkpoint (Refer to workflow.md)
+- [x] Task: Initialize TypeScript + Node 20 ESM project configuration
+  - [x] Create `package.json` (zero runtime dependencies; `devDependencies`: `typescript`, `esbuild`, `@types/node`; scripts: `build`, `typecheck`, `test`, `bench`)
+  - [x] Create `tsconfig.json` (`strict: true`, `target: ES2022`, `module: NodeNext`)
+  - [x] Create `scripts/build.mjs` to bundle `dist/hook.mjs`, `dist/mcp-server.mjs`, `dist/cli.mjs` (unminified ESM) and compile tests to `.test-dist/`
+- [x] Task: Add security self-test (no network / no subprocess)
+  - [x] Write `test/security-self-check.test.ts` verifying `src/` and `dist/` contain no `child_process`, `node:net`, `node:http`, `node:https`, `node:tls`, `node:dns`, `dgram`, or `fetch(`
+  - [x] Create minimal placeholder entrypoints so `build` and `test` execute end-to-end
+- [x] Task: Create GitHub Actions CI skeleton (`.github/workflows/ci.yml`) across Ubuntu/macOS/Windows × Node 20/22
+- [x] Task: Phase Verification & Checkpoint (Refer to workflow.md)
 
 ---
 

@@ -1,0 +1,64 @@
+{
+  "name": "agy-guard",
+  "version": "0.1.0",
+  "description": "100% local, zero-dependency runtime safety guard, pre-write snapshotter, and offline plugin security auditor for Google Antigravity",
+  "type": "module",
+  "author": {
+    "name": "Mr.Joeji",
+    "url": "https://github.com/q18270781127-ai"
+  },
+  "homepage": "https://github.com/q18270781127-ai/agy-guard#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/q18270781127-ai/agy-guard.git"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "agy-guard": "./dist/cli.mjs",
+    "agy-guard-mcp": "./dist/mcp-server.mjs"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
+  "files": [
+    "plugin.json",
+    "hooks.json",
+    "mcp_config.json",
+    "rules/AGENTS.md",
+    "dist/*.mjs",
+    "scripts/install.mjs",
+    "install.ps1",
+    "install.sh",
+    "docs/*.md",
+    "README.md",
+    "README.zh-CN.md",
+    "SECURITY.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/test.mjs",
+    "bench": "node scripts/bench-hook.mjs"
+  },
+  "keywords": [
+    "antigravity",
+    "agy",
+    "plugin",
+    "mcp",
+    "security",
+    "guardrails",
+    "snapshot",
+    "audit"
+  ],
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}
