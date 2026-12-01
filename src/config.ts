@@ -16,6 +16,7 @@ export interface SnapshotConfig {
 
 export interface GuardConfig {
   mode: GuardMode;
+  allowCatastrophicDowngrade?: boolean;
   passDecision: PassDecision;
   lang: LangSetting;
   allowCommands: string[];
@@ -23,7 +24,7 @@ export interface GuardConfig {
   snapshot: SnapshotConfig;
 }
 
-const CATASTROPHIC_RULE_IDS = new Set(["G001", "G002", "G003", "G004"]);
+export const CATASTROPHIC_RULE_IDS = new Set(["G001", "G002", "G003", "G004"]);
 const SHELL_CHAIN_CHARS_REGEX = /[&|;\n`$<>]/;
 
 export const DEFAULT_CONFIG: GuardConfig = {
@@ -128,6 +129,7 @@ function mergeConfig(
     // Untrusted workspace repos must not silently turn off or monitor-bypass the guard
     if (!isWorkspaceScope || patch.mode === "enforce" || patch.mode === "ask-only") {
       next.mode = patch.mode;
+      next.allowCatastrophicDowngrade = !isWorkspaceScope && patch.mode === "ask-only";
     }
   }
   if (patch.passDecision === "ask" || patch.passDecision === "allow") {
@@ -164,7 +166,7 @@ function mergeConfig(
   return next;
 }
 
-export function loadConfig(workspacePaths: string[], dataDir: string): GuardConfig {
+export function loadConfig(workspacePaths: string[], dataDir: string, homeDir = resolveHomeDir()): GuardConfig {
   let config: GuardConfig = {
     ...DEFAULT_CONFIG,
     allowCommands: [],
@@ -174,8 +176,9 @@ export function loadConfig(workspacePaths: string[], dataDir: string): GuardConf
 
   const globalCfgPath = path.join(dataDir, "config.json");
   let globalPatch = readJsonObjectSafe(globalCfgPath);
+  const hasDirectGlobalConfig = globalPatch !== null;
   if (!globalPatch) {
-    for (const legacyDir of resolveLegacyDataDirs(dataDir)) {
+    for (const legacyDir of resolveLegacyDataDirs(dataDir, homeDir)) {
       const legacyPatch = readJsonObjectSafe(path.join(legacyDir, "config.json"));
       if (legacyPatch) {
         globalPatch = legacyPatch;
@@ -185,6 +188,7 @@ export function loadConfig(workspacePaths: string[], dataDir: string): GuardConf
   }
   if (globalPatch) {
     config = mergeConfig(config, globalPatch, false);
+    if (!hasDirectGlobalConfig) config.allowCatastrophicDowngrade = false;
   }
 
   for (const ws of workspacePaths) {
@@ -219,13 +223,14 @@ export function isSegmentAllowlisted(
   ruleId: string,
   config: GuardConfig,
 ): boolean {
+  if (CATASTROPHIC_RULE_IDS.has(ruleId)) return false;
   if (config.allowRules.includes(ruleId)) {
     return true;
   }
   const trimmed = segmentText.trim();
   if (!trimmed) return false;
 
-  // Never allow a segment containing chained operators/redirections or catastrophic rules to match broad command prefixes
+  // Chained operators and redirections require evaluation outside the allowlist.
   if (SHELL_CHAIN_CHARS_REGEX.test(trimmed)) {
     return false;
   }
@@ -237,9 +242,6 @@ export function isSegmentAllowlisted(
       const re = tryCompileSafeRegex(clean);
       if (re && re.test(trimmed)) return true;
     } else if (trimmed === clean || trimmed.startsWith(`${clean} `)) {
-      if (CATASTROPHIC_RULE_IDS.has(ruleId) && trimmed !== clean) {
-        continue;
-      }
       return true;
     }
   }

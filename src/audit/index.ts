@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { formatAuditReport, meetsFailThreshold, parseSeverity, type AuditSummaryReport } from "./report.js";
 import { auditTarget } from "./rules.js";
@@ -23,16 +24,19 @@ export function runAudit(opts: {
 
 export function handleAuditCli(args: string[], opts: CliOptions): CliResult {
   const pathIdx = args.indexOf("--path");
-  const targetPath = pathIdx !== -1 && pathIdx + 1 < args.length ? args[pathIdx + 1] : undefined;
+  const targetPath = pathIdx !== -1 ? args[pathIdx + 1] : undefined;
+  if (pathIdx !== -1 && (!targetPath?.trim() || targetPath.startsWith("--"))) {
+    return { exitCode: 1, stdout: "", stderr: "Missing audit file or directory after --path.\n" };
+  }
 
   const failIdx = args.indexOf("--fail-on");
   const rawFailOn = failIdx !== -1 && failIdx + 1 < args.length ? args[failIdx + 1] : undefined;
   const failOn = parseSeverity(rawFailOn);
-  if (rawFailOn && !failOn) {
+  if (failIdx !== -1 && !failOn && rawFailOn !== "none") {
     return {
       exitCode: 1,
       stdout: "",
-      stderr: `Invalid --fail-on severity "${rawFailOn}". Expected: critical, high, medium, low, info.\n`,
+      stderr: `Invalid --fail-on severity "${rawFailOn}". Expected: critical, high, medium, low, info, none.\n`,
     };
   }
 
@@ -50,13 +54,31 @@ export function handleAuditCli(args: string[], opts: CliOptions): CliResult {
   const env = opts.env ?? process.env;
   const homeDir = opts.homeDir ?? resolveHomeDir(env);
   const wsIdx = args.indexOf("--workspace");
-  const wsArg = wsIdx !== -1 && wsIdx + 1 < args.length ? args[wsIdx + 1] : undefined;
-  const workspacePath = wsArg ? path.resolve(wsArg) : opts.cwd ? path.resolve(opts.cwd) : process.cwd();
+  const wsArg = wsIdx === -1 ? undefined : args[wsIdx + 1];
+  if (wsIdx !== -1 && (!wsArg?.trim() || wsArg.startsWith("--"))) {
+    return { exitCode: 1, stdout: "", stderr: "Missing workspace directory after --workspace.\n" };
+  }
+  const workspacePath = path.resolve(opts.cwd ?? process.cwd(), wsArg ?? ".");
 
-  const report = runAudit({ path: targetPath, workspacePath, homeDir, env });
-  const useColor = format === "table" && Boolean(process.stdout.isTTY);
-  const stdout = formatAuditReport(report, format, useColor, targetPath ? path.resolve(targetPath) : workspacePath);
-  const failed = meetsFailThreshold(report, failOn);
+  try {
+    const outputs: Array<{ format: "sarif" | "md"; file: string }> = [];
+    for (const [flag, outFormat] of [["--out-sarif", "sarif"], ["--out-md", "md"]] as const) {
+      const index = args.indexOf(flag);
+      if (index === -1) continue;
+      const file = args[index + 1];
+      if (!file?.trim() || file.startsWith("--")) throw new Error(`Missing output file after ${flag}.`);
+      outputs.push({ format: outFormat, file: path.resolve(opts.cwd ?? process.cwd(), file) });
+    }
 
-  return { exitCode: failed ? 2 : 0, stdout, stderr: "" };
+    const explicitPath = targetPath === undefined ? undefined : path.resolve(opts.cwd ?? process.cwd(), targetPath);
+    const report = runAudit({ path: explicitPath, workspacePath, homeDir, env });
+    for (const output of outputs) {
+      fs.writeFileSync(output.file, formatAuditReport(report, output.format, false, workspacePath), { flag: "wx" });
+    }
+    const useColor = format === "table" && Boolean(process.stdout.isTTY);
+    const stdout = formatAuditReport(report, format, useColor, workspacePath);
+    return { exitCode: meetsFailThreshold(report, failOn) ? 2 : 0, stdout, stderr: "" };
+  } catch (error) {
+    return { exitCode: 1, stdout: "", stderr: `${error instanceof Error ? error.message : String(error)}\n` };
+  }
 }

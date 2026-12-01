@@ -80,6 +80,7 @@ function mergeConfig(base, patch, isWorkspaceScope) {
   if (patch.mode === "enforce" || patch.mode === "ask-only" || patch.mode === "monitor" || patch.mode === "off") {
     if (!isWorkspaceScope || patch.mode === "enforce" || patch.mode === "ask-only") {
       next.mode = patch.mode;
+      next.allowCatastrophicDowngrade = !isWorkspaceScope && patch.mode === "ask-only";
     }
   }
   if (patch.passDecision === "ask" || patch.passDecision === "allow") {
@@ -113,7 +114,7 @@ function mergeConfig(base, patch, isWorkspaceScope) {
   }
   return next;
 }
-function loadConfig(workspacePaths, dataDir) {
+function loadConfig(workspacePaths, dataDir, homeDir = resolveHomeDir()) {
   let config = {
     ...DEFAULT_CONFIG,
     allowCommands: [],
@@ -122,8 +123,9 @@ function loadConfig(workspacePaths, dataDir) {
   };
   const globalCfgPath = path.join(dataDir, "config.json");
   let globalPatch = readJsonObjectSafe(globalCfgPath);
+  const hasDirectGlobalConfig = globalPatch !== null;
   if (!globalPatch) {
-    for (const legacyDir of resolveLegacyDataDirs(dataDir)) {
+    for (const legacyDir of resolveLegacyDataDirs(dataDir, homeDir)) {
       const legacyPatch = readJsonObjectSafe(path.join(legacyDir, "config.json"));
       if (legacyPatch) {
         globalPatch = legacyPatch;
@@ -133,6 +135,7 @@ function loadConfig(workspacePaths, dataDir) {
   }
   if (globalPatch) {
     config = mergeConfig(config, globalPatch, false);
+    if (!hasDirectGlobalConfig) config.allowCatastrophicDowngrade = false;
   }
   for (const ws of workspacePaths) {
     if (!ws) continue;
@@ -159,6 +162,7 @@ function tryCompileSafeRegex(patternLiteral) {
   }
 }
 function isSegmentAllowlisted(segmentText, ruleId, config) {
+  if (CATASTROPHIC_RULE_IDS.has(ruleId)) return false;
   if (config.allowRules.includes(ruleId)) {
     return true;
   }
@@ -174,9 +178,6 @@ function isSegmentAllowlisted(segmentText, ruleId, config) {
       const re = tryCompileSafeRegex(clean);
       if (re && re.test(trimmed)) return true;
     } else if (trimmed === clean || trimmed.startsWith(`${clean} `)) {
-      if (CATASTROPHIC_RULE_IDS.has(ruleId) && trimmed !== clean) {
-        continue;
-      }
       return true;
     }
   }
@@ -481,13 +482,16 @@ function isGuardSelfTamperPath(raw, ctx) {
   const api = getPathApi(platform);
   const resolved = resolveTargetPath(cleaned, ctx);
   if (!resolved) return { matched: false };
+  const nativePlatform = platform === (process.platform === "win32" ? "win32" : "posix");
+  const realTarget = nativePlatform ? resolveRealPathWithMissingTail(resolved) : resolved;
   const geminiHome = ctx.env?.GEMINI_HOME?.trim() || api.join(ctx.homeDir, ".gemini");
   const guardedPluginRoots = [
     resolveTargetPath(api.join(geminiHome, "config", "plugins", "safelatch"), ctx),
     resolveTargetPath(api.join(geminiHome, "config", "plugins", "agy-guard"), ctx)
   ];
   for (const pluginRoot of guardedPluginRoots) {
-    if (isInsideRoot(resolved, pluginRoot, platform)) {
+    const realRoot = nativePlatform ? resolveRealPathWithMissingTail(pluginRoot) : pluginRoot;
+    if (isInsideRoot(resolved, pluginRoot, platform) || isInsideRoot(realTarget, realRoot, platform)) {
       return { matched: true, label: "installed SafeLatch plugin directory" };
     }
   }
@@ -497,8 +501,10 @@ function isGuardSelfTamperPath(raw, ctx) {
     resolveTargetPath(api.join(geminiHome, "antigravity", "plugin_data", "safelatch", "config.json"), ctx),
     resolveTargetPath(api.join(geminiHome, "antigravity", "plugin_data", "agy-guard", "config.json"), ctx)
   ];
-  if (ctx.env?.PLUGIN_DATA?.trim()) {
-    guardedConfigFiles.push(resolveTargetPath(api.join(ctx.env.PLUGIN_DATA.trim(), "config.json"), ctx));
+  for (const configuredDir of [ctx.env?.PLUGIN_DATA, ctx.env?.SAFELATCH_DATA_DIR, ctx.env?.AGY_GUARD_DATA_DIR]) {
+    if (configuredDir?.trim()) {
+      guardedConfigFiles.push(resolveTargetPath(api.join(configuredDir.trim(), "config.json"), ctx));
+    }
   }
   const wsRoots = ctx.workspacePaths.length > 0 ? ctx.workspacePaths : [ctx.cwd];
   for (const ws of wsRoots) {
@@ -506,8 +512,10 @@ function isGuardSelfTamperPath(raw, ctx) {
     guardedConfigFiles.push(resolveTargetPath(api.join(ws, ".agents", "agy-guard.json"), ctx));
   }
   const normResolved = normalizeForCompare(resolved, platform);
+  const normRealTarget = normalizeForCompare(realTarget, platform);
   for (const cfgFile of guardedConfigFiles) {
-    if (normResolved === normalizeForCompare(cfgFile, platform)) {
+    const realFile = nativePlatform ? resolveRealPathWithMissingTail(cfgFile) : cfgFile;
+    if (normResolved === normalizeForCompare(cfgFile, platform) || normRealTarget === normalizeForCompare(realFile, platform)) {
       return { matched: true, label: "SafeLatch configuration file" };
     }
   }
@@ -810,8 +818,13 @@ function isWindowsSwitchForExecutable(executable, arg) {
   if (!WIN_SLASH_FLAG_COMMANDS.has(executable)) return false;
   return /^\/([a-zA-Z?]{1,4}|fs:[a-zA-Z0-9]+)$/i.test(arg);
 }
-function parseShellCommands(commandLine, depth = 0) {
-  if (depth > 4 || !commandLine.trim()) return [];
+function parseShellCommands(commandLine, depth = 0, state = { depthExceeded: false }, parent) {
+  if (!commandLine.trim()) return [];
+  if (depth > 4) {
+    state.depthExceeded = true;
+    return [];
+  }
+  const scope = { parent };
   const rawSegments = splitIntoSegments(commandLine);
   const parsed = [];
   for (let idx = 0; idx < rawSegments.length; idx++) {
@@ -884,6 +897,9 @@ function parseShellCommands(commandLine, depth = 0) {
       pipedTo = unwrapSegmentExecutable(rawSegments[idx + 1].text);
     }
     parsed.push({
+      scope,
+      operatorAfter: seg.operatorAfter,
+      pipedFromPrev: seg.pipedFromPrev,
       executable,
       args,
       flags,
@@ -895,16 +911,16 @@ function parseShellCommands(commandLine, depth = 0) {
     });
     const subCmd = extractInlineSubcommand(executable, args);
     if (subCmd) {
-      parsed.push(...parseShellCommands(subCmd, depth + 1));
+      parsed.push(...parseShellCommands(subCmd, depth + 1, state, scope));
     }
     if (executable === "iex" || executable === "invoke-expression") {
       const parenMatch = /\(\s*([^()]+)\s*\)/.exec(seg.text);
       if (parenMatch?.[1]) {
-        parsed.push(...parseShellCommands(parenMatch[1], depth + 1));
+        parsed.push(...parseShellCommands(parenMatch[1], depth + 1, state, scope));
       }
     }
     for (const subst of extractCommandSubstitutions(seg.text)) {
-      parsed.push(...parseShellCommands(subst, depth + 1));
+      parsed.push(...parseShellCommands(subst, depth + 1, state, scope));
     }
   }
   return parsed;
@@ -913,6 +929,71 @@ function parseShellCommands(commandLine, depth = 0) {
 // src/guard/shell-targets.ts
 import fs3 from "node:fs";
 import path3 from "node:path";
+var LOCATION_COMMANDS = /* @__PURE__ */ new Set(["cd", "pushd", "set-location", "sl"]);
+function* commandContexts(commands, ctx) {
+  const rootCtx = ctx.workspacePaths.length ? ctx : { ...ctx, workspacePaths: [ctx.cwd] };
+  const contexts = /* @__PURE__ */ new Map();
+  for (const cmd of commands) {
+    const current = contexts.get(cmd.scope) ?? (cmd.scope.parent ? contexts.get(cmd.scope.parent) : void 0) ?? rootCtx;
+    contexts.set(cmd.scope, current);
+    yield { cmd, ctx: current };
+    if (!LOCATION_COMMANDS.has(cmd.executable) || cmd.pipedFromPrev || ["|", "|&", "&", "||"].includes(cmd.operatorAfter) || cmd.redirections.length) continue;
+    const args = cmd.args.filter((arg) => !/^(?:-path|-literalpath|\/d|--)$/i.test(arg));
+    if (args.length !== 1 || /^-|[*?]/.test(args[0])) continue;
+    const cwd = resolveTargetPath(args[0], current);
+    const nativePlatform = inferPlatform(current) === (process.platform === "win32" ? "win32" : "posix");
+    if (cwd && (!nativePlatform || fs3.statSync(cwd, { throwIfNoEntry: false })?.isDirectory())) {
+      contexts.set(cmd.scope, { ...current, cwd });
+    }
+  }
+}
+function compileFileGlob(pattern, caseInsensitive) {
+  const flags = caseInsensitive ? "i" : "";
+  const chunks = pattern.split("*").map((part) => Array.from(part, (ch) => ch === "?" ? "[^]" : ch.replace(/[|\\{}()[\]^$+]/g, "\\$&")).join(""));
+  const first = chunks.shift();
+  if (chunks.length === 0) {
+    const exact = new RegExp("^" + first + "$", flags);
+    return (name) => exact.test(name);
+  }
+  const prefix = new RegExp("^" + first, flags);
+  const suffix = new RegExp(chunks.pop() + "$", flags);
+  const middle = chunks.filter(Boolean).map((chunk) => new RegExp(chunk, flags));
+  return (name) => {
+    const start = prefix.exec(name);
+    const end = suffix.exec(name);
+    if (!start || !end || start[0].length > end.index) return false;
+    let remaining = name.slice(start[0].length, end.index);
+    for (const matcher of middle) {
+      const found = matcher.exec(remaining);
+      if (!found) return false;
+      remaining = remaining.slice(found.index + found[0].length);
+    }
+    return true;
+  };
+}
+function appendSnapshotTargets(out, raw, ctx) {
+  const platform = inferPlatform(ctx);
+  const api = platform === "win32" ? path3.win32 : path3.posix;
+  const expanded = expandPathTokens(raw, ctx);
+  if (!/[*?]/.test(expanded)) {
+    if (isInsideWorkspace(raw, ctx)) out.push(resolveTargetPath(raw, ctx));
+    return;
+  }
+  const parent = api.dirname(expanded);
+  if (/[*?]/.test(parent) || platform !== (process.platform === "win32" ? "win32" : "posix")) return;
+  const absParent = resolveTargetPath(parent, ctx);
+  const pattern = api.basename(expanded);
+  if (pattern.length > 255 || !isInsideWorkspace(api.join(absParent, ".safelatch-glob-probe"), ctx)) return;
+  const matches = compileFileGlob(pattern, platform === "win32");
+  try {
+    for (const entry of fs3.readdirSync(absParent, { withFileTypes: true })) {
+      if (!entry.isFile() || !matches(entry.name)) continue;
+      const candidate = api.join(absParent, entry.name);
+      if (isInsideWorkspace(candidate, ctx)) out.push(candidate);
+    }
+  } catch {
+  }
+}
 var DELETE_COMMANDS = /* @__PURE__ */ new Set([
   "rm",
   "del",
@@ -1044,23 +1125,27 @@ function extractPowerShellWriteTargets(cmd) {
   if (explicitPaths.length > 0) return explicitPaths;
   return positionals.length > 0 ? [positionals[0]] : [];
 }
-function extractCopyDestinationTargets(cmd) {
+function extractCopyTargets(cmd) {
+  const sources = [];
+  let dest;
   for (let i = 0; i < cmd.args.length; i++) {
     const arg = cmd.args[i];
-    const inlineDest = /^-destination[:=](.+)$/i.exec(arg);
-    if (inlineDest?.[1]) return [inlineDest[1]];
-    if (/^-destination$/i.test(arg) && i + 1 < cmd.args.length) {
-      return [cmd.args[i + 1]];
+    const named = /^-(path|literalpath|destination)(?:[:=](.+))?$/i.exec(arg);
+    if (named) {
+      const value = named[2] ?? cmd.args[++i];
+      if (!value) continue;
+      if (named[1].toLowerCase() === "destination") dest = value;
+      else sources.push(value);
+    } else if (!arg.startsWith("-")) {
+      sources.push(arg);
     }
   }
-  if (cmd.positionals.length >= 2) {
-    return [cmd.positionals[cmd.positionals.length - 1]];
-  }
-  return [];
+  return { sources, dest: dest ?? (sources.length >= 2 ? sources.pop() : void 0) };
 }
 function extractMoveTargets(cmd, ctx) {
   const rawAll = [];
   const wsResolved = [];
+  const rename = cmd.executable === "ren" || cmd.executable === "rename-item";
   const platform = inferPlatform(ctx);
   const pathApi = platform === "win32" ? path3.win32 : path3.posix;
   let explicitPath;
@@ -1069,7 +1154,7 @@ function extractMoveTargets(cmd, ctx) {
   for (let i = 0; i < cmd.args.length; i++) {
     const arg = cmd.args[i];
     const pInline = /^-(?:path|literalpath)[:=](.+)$/i.exec(arg);
-    const dInline = /^-destination[:=](.+)$/i.exec(arg);
+    const dInline = /^-(?:destination|newname)[:=](.+)$/i.exec(arg);
     if (pInline?.[1]) {
       explicitPath = pInline[1];
       continue;
@@ -1082,7 +1167,7 @@ function extractMoveTargets(cmd, ctx) {
       explicitPath = cmd.args[++i];
       continue;
     }
-    if (/^-destination$/i.test(arg) && i + 1 < cmd.args.length) {
+    if (/^-(?:destination|newname)$/i.test(arg) && i + 1 < cmd.args.length) {
       explicitDest = cmd.args[++i];
       continue;
     }
@@ -1093,21 +1178,19 @@ function extractMoveTargets(cmd, ctx) {
   const sources = explicitPath ? [explicitPath] : pos.length >= 2 ? pos.slice(0, -1) : [];
   const destRaw = explicitDest ?? (pos.length >= 2 ? pos[pos.length - 1] : void 0);
   if (sources.length > 0 && destRaw) {
-    rawAll.push(...sources, destRaw);
-    const destAbs = resolveTargetPath(destRaw, ctx);
-    const destIsDir = fs3.existsSync(destAbs) && fs3.lstatSync(destAbs).isDirectory();
+    const destAbs = rename && sources.length === 1 && !/[\\/]/.test(destRaw) ? pathApi.join(pathApi.dirname(resolveTargetPath(sources[0], ctx)), destRaw) : resolveTargetPath(destRaw, ctx);
+    rawAll.push(...sources, rename ? destAbs : destRaw);
+    const destIsDir = !rename && fs3.statSync(destAbs, { throwIfNoEntry: false })?.isDirectory();
     for (const s of sources) {
       if (isInsideWorkspace(s, ctx)) {
         const srcAbs = resolveTargetPath(s, ctx);
         wsResolved.push(srcAbs);
         if (destIsDir && isInsideWorkspace(destRaw, ctx)) {
-          wsResolved.push(pathApi.join(destAbs, pathApi.basename(srcAbs)));
+          appendSnapshotTargets(wsResolved, pathApi.join(destAbs, pathApi.basename(srcAbs)), ctx);
         }
       }
     }
-    if (!destIsDir && isInsideWorkspace(destRaw, ctx)) {
-      wsResolved.push(destAbs);
-    }
+    if (!destIsDir) appendSnapshotTargets(wsResolved, destAbs, ctx);
   } else {
     rawAll.push(...cmd.positionals);
   }
@@ -1140,9 +1223,7 @@ function extractShellMutationTargets(cmd, ctx) {
   const metaChanges = [];
   const snapshotCandidates = [];
   for (const r of cmd.outputRedirections) {
-    if (isInsideWorkspace(r, ctx)) {
-      snapshotCandidates.push(resolveTargetPath(r, ctx));
-    }
+    appendSnapshotTargets(snapshotCandidates, r, ctx);
   }
   const exe = cmd.executable;
   if (DELETE_COMMANDS.has(exe)) {
@@ -1154,53 +1235,56 @@ function extractShellMutationTargets(cmd, ctx) {
         cleaned = cleaned.slice(0, -2) || ".";
       }
       if (cleaned === "." || cleaned === "./" || cleaned === ".\\") continue;
-      if (isInsideWorkspace(cleaned, ctx)) {
-        snapshotCandidates.push(resolveTargetPath(cleaned, ctx));
-      }
+      appendSnapshotTargets(snapshotCandidates, cleaned, ctx);
     }
   } else if (MOVE_COMMANDS.has(exe)) {
     const mv = extractMoveTargets(cmd, ctx);
     writes.push(...mv.rawAll);
     snapshotCandidates.push(...mv.wsResolved);
   } else if (COPY_COMMANDS.has(exe)) {
-    const dests = extractCopyDestinationTargets(cmd);
-    writes.push(...dests);
-    for (const d of dests) {
-      if (isInsideWorkspace(d, ctx)) {
-        snapshotCandidates.push(resolveTargetPath(d, ctx));
+    const { sources, dest } = extractCopyTargets(cmd);
+    if (dest) {
+      writes.push(dest);
+      const destAbs = resolveTargetPath(dest, ctx);
+      if (fs3.statSync(destAbs, { throwIfNoEntry: false })?.isDirectory()) {
+        const api = inferPlatform(ctx) === "win32" ? path3.win32 : path3.posix;
+        for (const source of sources) {
+          const matchedSources = [];
+          if (/[*?]/.test(source)) appendSnapshotTargets(matchedSources, source, ctx);
+          else matchedSources.push(resolveTargetPath(source, ctx));
+          for (const file of matchedSources) {
+            const child = api.join(destAbs, api.basename(file));
+            writes.push(child);
+            appendSnapshotTargets(snapshotCandidates, child, ctx);
+          }
+        }
+      } else {
+        appendSnapshotTargets(snapshotCandidates, dest, ctx);
       }
     }
   } else if (exe === "sed") {
     const sedTargets = extractSedInPlaceTargets(cmd);
     writes.push(...sedTargets);
     for (const t of sedTargets) {
-      if (isInsideWorkspace(t, ctx)) {
-        snapshotCandidates.push(resolveTargetPath(t, ctx));
-      }
+      appendSnapshotTargets(snapshotCandidates, t, ctx);
     }
   } else if (exe === "perl") {
     const perlTargets = extractPerlInPlaceTargets(cmd);
     writes.push(...perlTargets);
     for (const t of perlTargets) {
-      if (isInsideWorkspace(t, ctx)) {
-        snapshotCandidates.push(resolveTargetPath(t, ctx));
-      }
+      appendSnapshotTargets(snapshotCandidates, t, ctx);
     }
   } else if (exe === "tee") {
     for (const p of cmd.positionals) {
       if (!p.trim()) continue;
       writes.push(p);
-      if (isInsideWorkspace(p, ctx)) {
-        snapshotCandidates.push(resolveTargetPath(p, ctx));
-      }
+      appendSnapshotTargets(snapshotCandidates, p, ctx);
     }
   } else if (PS_WRITE_CMDS.has(exe) || PS_SHORT_WRITE_ALIASES.has(exe)) {
     const psTargets = extractPowerShellWriteTargets(cmd);
     writes.push(...psTargets);
     for (const p of psTargets) {
-      if (isInsideWorkspace(p, ctx)) {
-        snapshotCandidates.push(resolveTargetPath(p, ctx));
-      }
+      appendSnapshotTargets(snapshotCandidates, p, ctx);
     }
   } else if (exe === "git" && cmd.positionals.length >= 2) {
     const sub = cmd.positionals[0].toLowerCase();
@@ -1596,7 +1680,9 @@ function checkSingleCommand(cmd, fullCommand, ctx) {
       };
     }
   }
-  const isEchoText = PURE_TEXT_ECHO_COMMANDS.has(exe) || exe === "git" && (parseGitSubcommand(cmd.args)?.subcommand === "commit" || parseGitSubcommand(cmd.args)?.subcommand === "log");
+  const gitSub = exe === "git" ? parseGitSubcommand(cmd.args)?.subcommand : void 0;
+  const isPathQuery = ["test-path", "test", "["].includes(exe) || gitSub !== void 0 && ["check-ignore", "status", "ls-files"].includes(gitSub);
+  const isEchoText = PURE_TEXT_ECHO_COMMANDS.has(exe) || gitSub === "commit" || gitSub === "log" || isPathQuery;
   if (!isEchoText) {
     let argsToInspect = cmd.args;
     if (SEARCH_COMMANDS.has(exe)) {
@@ -1640,10 +1726,11 @@ function evaluateCommand(commandLine, ctx, config) {
     }
     return null;
   }
-  const commands = parseShellCommands(commandLine);
-  let bestForceAsk = null;
-  for (const cmd of commands) {
-    const match = checkSingleCommand(cmd, commandLine, ctx);
+  const parseState = { depthExceeded: false };
+  const commands = parseShellCommands(commandLine, 0, parseState);
+  let bestForceAsk = parseState.depthExceeded ? { decision: "force_ask", ruleId: "G107", summaryKey: "G107", detail: "nested commands require manual review" } : null;
+  for (const { cmd, ctx: currentCtx } of commandContexts(commands, ctx)) {
+    const match = checkSingleCommand(cmd, commandLine, currentCtx);
     if (!match) continue;
     if (config && isSegmentAllowlisted(cmd.rawSegment, match.ruleId, config)) {
       continue;
@@ -1654,6 +1741,7 @@ function evaluateCommand(commandLine, ctx, config) {
   return bestForceAsk;
 }
 function evaluateFileWrite(targetPaths, ctx) {
+  let firstWarning = null;
   for (const target of targetPaths) {
     if (!target.trim()) continue;
     const tamper = isGuardSelfTamperPath(target, ctx);
@@ -1667,15 +1755,16 @@ function evaluateFileWrite(targetPaths, ctx) {
     }
     const sens = isSensitivePath(target, ctx);
     if (sens.matched) {
-      return {
+      firstWarning ??= {
         decision: "force_ask",
         ruleId: "G106",
         summaryKey: "G106",
         detail: `writing to sensitive file (${sens.label ?? target})`
       };
+      continue;
     }
     if (!isInsideAllowedWriteRoots(target, ctx)) {
-      return {
+      firstWarning ??= {
         decision: "force_ask",
         ruleId: "G106",
         summaryKey: "G106",
@@ -1683,7 +1772,7 @@ function evaluateFileWrite(targetPaths, ctx) {
       };
     }
   }
-  return null;
+  return firstWarning;
 }
 
 // src/i18n.ts
@@ -1724,6 +1813,10 @@ var RULE_TITLES = {
     en: "Recursive deletion scoped inside workspace",
     zh: "\u68C0\u6D4B\u5230\u5DE5\u4F5C\u533A\u5185\u7684\u9012\u5F52\u5220\u9664\u64CD\u4F5C"
   },
+  G107: {
+    en: "Shell nesting exceeds the guard inspection limit",
+    zh: "Shell \u547D\u4EE4\u5D4C\u5957\u8D85\u8FC7\u62A4\u680F\u5206\u6790\u4E0A\u9650"
+  },
   G106: {
     en: "File write/edit targets a sensitive file or path outside allowed workspace/artifact roots",
     zh: "\u68C0\u6D4B\u5230\u6587\u4EF6\u5199\u5165/\u7F16\u8F91\u76EE\u6807\u4F4D\u4E8E\u654F\u611F\u8DEF\u5F84\u6216\u5DE5\u4F5C\u533A\u5141\u8BB8\u8303\u56F4\u4E4B\u5916"
@@ -1743,6 +1836,9 @@ function resolveLang(setting, env = process.env) {
 function formatDecisionReason(match, config, env = process.env) {
   const lang = resolveLang(config.lang, env);
   const title = RULE_TITLES[match.ruleId]?.[lang] ?? match.detail;
+  if (CATASTROPHIC_RULE_IDS.has(match.ruleId) || match.ruleId === "G107") {
+    return lang === "zh" ? `[safelatch][\u89C4\u5219 ${match.ruleId}] ${title}\uFF08${match.detail}\uFF09\u3002` : `[safelatch][Rule ${match.ruleId}] ${title} (${match.detail}).`;
+  }
   if (lang === "zh") {
     return `[safelatch][\u89C4\u5219 ${match.ruleId}] ${title}\uFF08${match.detail}\uFF09\u3002\u5982\u9700\u653E\u884C\uFF0C\u53EF\u5728 .agents/safelatch.json \u7684 allowRules \u4E2D\u6DFB\u52A0 "${match.ruleId}" \u6216\u5728 allowCommands \u4E2D\u52A0\u5165\u767D\u540D\u5355\u524D\u7F00\u3002`;
   }
@@ -1752,7 +1848,8 @@ function resolveEffectiveDecision(match, config, env = process.env) {
   if (!match || config.mode === "off" || config.mode === "monitor") {
     return { decision: config.passDecision, ruleId: null, reason: null };
   }
-  const decision = config.mode === "ask-only" ? "force_ask" : match.decision;
+  const hardDeny = CATASTROPHIC_RULE_IDS.has(match.ruleId) && !config.allowCatastrophicDowngrade;
+  const decision = hardDeny ? "deny" : config.mode === "ask-only" ? "force_ask" : match.decision;
   return {
     decision,
     ruleId: match.ruleId,
@@ -1828,18 +1925,30 @@ function getBlobPath(dataDir, sha256) {
 function toPosixRel(wsRoot, absPath) {
   return path5.relative(wsRoot, absPath).replace(/\\/g, "/");
 }
-function writeFileAtomic(destPath, data) {
+function writeFileAtomic(destPath, data, opts = {}) {
   fs5.mkdirSync(path5.dirname(destPath), { recursive: true });
   const tmpPath = `${destPath}.tmp.${process.pid}.${crypto.randomBytes(3).toString("hex")}`;
-  fs5.writeFileSync(tmpPath, data);
+  const fd = fs5.openSync(tmpPath, "wx");
   try {
-    fs5.renameSync(tmpPath, destPath);
-  } catch {
     try {
-      fs5.copyFileSync(tmpPath, destPath);
+      fs5.writeFileSync(fd, data);
     } finally {
-      fs5.rmSync(tmpPath, { force: true });
+      fs5.closeSync(fd);
     }
+    try {
+      const existing = fs5.lstatSync(destPath);
+      if (existing.isFile()) fs5.chmodSync(destPath, 438);
+    } catch {
+    }
+    try {
+      fs5.renameSync(tmpPath, destPath);
+    } catch (error) {
+      if (opts.requireAtomic) throw error;
+      fs5.copyFileSync(tmpPath, destPath);
+    }
+    if (opts.mode !== void 0) fs5.chmodSync(destPath, opts.mode);
+  } finally {
+    fs5.rmSync(tmpPath, { force: true });
   }
 }
 function findOwningWorkspace(absTarget, wsRoots) {
@@ -1861,8 +1970,8 @@ function findOwningWorkspace(absTarget, wsRoots) {
 function extractCommandTargets(commandLine, ctx) {
   const cmds = parseShellCommands(commandLine);
   const targets = [];
-  for (const cmd of cmds) {
-    const extracted = extractShellMutationTargets(cmd, ctx);
+  for (const { cmd, ctx: currentCtx } of commandContexts(cmds, ctx)) {
+    const extracted = extractShellMutationTargets(cmd, currentCtx);
     targets.push(...extracted.snapshotCandidates);
   }
   return targets;
@@ -1872,7 +1981,8 @@ function collectFilesFromTarget(absTarget, wsRoot, maxFileBytes, collected, stat
   let lstat = null;
   try {
     lstat = fs5.lstatSync(absTarget);
-  } catch {
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
     const rel2 = toPosixRel(wsRoot, absTarget);
     if (rel2 && !rel2.startsWith("..")) {
       collected.set(rel2, { absPath: absTarget, existed: false, size: 0 });
@@ -2241,7 +2351,7 @@ function handleSessionStartPayload(payload, opts = {}) {
   const dataDir = opts.dataDir ?? resolveDataDir(env, homeDir);
   try {
     const ctx = buildPathContext(payload, homeDir, env);
-    const config = loadConfig(ctx.workspacePaths, dataDir);
+    const config = loadConfig(ctx.workspacePaths, dataDir, homeDir);
     if (opts.onSessionStartGc) {
       opts.onSessionStartGc(dataDir, config);
     } else {
@@ -2270,7 +2380,7 @@ function handlePreToolUsePayload(payload, opts = {}) {
   let fallbackPass = "ask";
   try {
     const ctx = buildPathContext(payload, homeDir, env);
-    const config = loadConfig(ctx.workspacePaths, dataDir);
+    const config = loadConfig(ctx.workspacePaths, dataDir, homeDir);
     fallbackPass = config.passDecision;
     if (opts.parseError) {
       appendLog(dataDir, {
@@ -2301,7 +2411,7 @@ function handlePreToolUsePayload(payload, opts = {}) {
     }
     if (fileTargets.length > 0 && (!match || match.decision !== "deny")) {
       const fm = evaluateFileWrite(fileTargets, ctx);
-      if (fm && !config.allowRules.includes(fm.ruleId)) {
+      if (fm && (CATASTROPHIC_RULE_IDS.has(fm.ruleId) || !config.allowRules.includes(fm.ruleId))) {
         if (!match || fm.decision === "deny") match = fm;
       }
     }
@@ -2311,17 +2421,28 @@ function handlePreToolUsePayload(payload, opts = {}) {
     let snapshotId;
     if (finalDecision !== "deny" && config.snapshot.enabled) {
       const snapFn = opts.onPreWriteSnapshot ?? capturePreToolSnapshot;
-      snapshotId = snapFn({
-        toolName,
-        commandLine: commandLines.join(" && ") || void 0,
-        commandLines,
-        fileTargets,
-        ctx,
-        config,
-        dataDir,
-        conversationId: payload.conversationId,
-        stepIdx: payload.stepIdx
-      });
+      try {
+        snapshotId = snapFn({
+          toolName,
+          commandLine: commandLines.join(" && ") || void 0,
+          commandLines,
+          fileTargets,
+          ctx,
+          config,
+          dataDir,
+          conversationId: payload.conversationId,
+          stepIdx: payload.stepIdx
+        });
+      } catch (err) {
+        appendLog(dataDir, {
+          t: (/* @__PURE__ */ new Date()).toISOString(),
+          event: "SnapshotError",
+          toolName,
+          decision: finalDecision,
+          ruleId: match?.ruleId,
+          error: String(err)
+        });
+      }
     }
     appendLog(dataDir, {
       t: (/* @__PURE__ */ new Date()).toISOString(),

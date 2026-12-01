@@ -7,16 +7,16 @@
       ],
       "tools": {
         "safelatch_check": {
-          "eager": true
+          "eager": false
         },
         "safelatch_audit": {
-          "eager": true
+          "eager": false
         },
         "safelatch_snapshots": {
-          "eager": true
+          "eager": false
         },
         "safelatch_diff": {
-          "eager": true
+          "eager": false
         }
       }
     }

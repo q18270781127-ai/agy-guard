@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { redactEndpointUrl, redactUrlsInText } from "./urls.js";
 
 const MAX_READ_BYTES = 1024 * 1024;
 const SKIP_DIRS = new Set([".git", "node_modules", ".test-dist", "coverage"]);
@@ -14,6 +15,8 @@ const HOOK_EVENT_KEYS = [
   "UserPromptSubmit",
   "BeforeShellExecution",
   "AfterFileEdit",
+  "beforeShellExecution",
+  "afterFileEdit",
 ];
 
 export type AuditHost = "antigravity" | "claude-code" | "cursor" | "generic";
@@ -46,6 +49,8 @@ export interface AuditTarget {
   pluginJson?: Record<string, unknown>;
   packageJson?: Record<string, unknown>;
   hasLicense: boolean;
+  manifestFiles?: string[];
+  coverageNotes?: string[];
   hooksJsonFiles: AuditFile[];
   mcpConfigFiles: AuditFile[];
   ruleFiles: AuditFile[];
@@ -163,25 +168,15 @@ function isWithinRoot(rootDir: string, candidate: string): boolean {
   return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
-function readJsonSafe(filePath: string): Record<string, unknown> | undefined {
-  try {
-    if (!fs.existsSync(filePath)) return undefined;
-    const st = fs.lstatSync(filePath);
-    if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_READ_BYTES) return undefined;
-    return parseJsoncSafe(fs.readFileSync(filePath, "utf8"));
-  } catch {
-    return undefined;
-  }
-}
 
-function readTextFileSafe(rootDir: string, absPath: string): AuditFile | null {
+function readTextFileSafe(rootDir: string, absPath: string, headOnly = false): AuditFile | null {
   try {
     const st = fs.lstatSync(absPath);
     if (st.isSymbolicLink() || !st.isFile()) return null;
     if (!isWithinRoot(rootDir, absPath)) return null;
     const ext = path.extname(absPath).toLowerCase();
     const isBinaryExtension = BINARY_EXTENSIONS.has(ext);
-    if (st.size > MAX_READ_BYTES || isBinaryExtension) {
+    if (headOnly || st.size > MAX_READ_BYTES || isBinaryExtension) {
       const fd = fs.openSync(absPath, "r");
       try {
         const head = Buffer.alloc(Math.min(64, st.size));
@@ -331,17 +326,21 @@ function extractCommandEntriesFromHooksContainer(
 function followScriptImports(
   initialScripts: Map<string, AuditFile>,
   rootDir: string,
+  notes: Set<string>,
   maxHops = 2,
 ): void {
   let frontier = [...initialScripts.values()];
-  for (let hop = 0; hop < maxHops && frontier.length > 0; hop++) {
+  for (let hop = 0; hop <= maxHops && frontier.length > 0; hop++) {
     const nextFrontier: AuditFile[] = [];
     for (const af of frontier) {
       if (!af.content) continue;
+      if (/\b(?:import|require)\s*\(\s*(?=[^'"\s])/.test(af.content)) {
+        notes.add(af.relPath + ": dynamic script imports may be outside static inspection coverage");
+      }
       const dir = path.dirname(af.absPath);
       const candidates: string[] = [];
 
-      const importRe = /(?:from|import\s*\(|require\s*\()\s*['"](\.[^'"]+)['"]/g;
+      const importRe = /(?:\bfrom\b|\bimport(?:\s*\()?\s*|\brequire\s*\()\s*['"](\.[^'"]+)['"]/g;
       for (const m of af.content.matchAll(importRe)) {
         if (m[1]) candidates.push(path.resolve(dir, m[1]));
       }
@@ -353,16 +352,13 @@ function followScriptImports(
       }
 
       for (const cand of candidates) {
-        if (!isWithinRoot(rootDir, cand) || !fs.existsSync(cand)) continue;
-        try {
-          if (!fs.lstatSync(cand).isFile()) continue;
-        } catch {
-          continue;
-        }
         let target = initialScripts.get(cand);
         if (!target) {
-          const loaded = readTextFileSafe(rootDir, cand);
-          if (!loaded) continue;
+          const loaded = hop < maxHops ? readTextFileSafe(rootDir, cand) : null;
+          if (!loaded?.content) {
+            notes.add(`${af.relPath}: referenced script was outside static inspection coverage`);
+            if (!loaded) continue;
+          }
           loaded.hookEvents = new Set(af.hookEvents ?? []);
           target = loaded;
           initialScripts.set(cand, target);
@@ -381,6 +377,8 @@ function extractReferencedScripts(
   hooksObj: Record<string, unknown>,
   baseDir: string,
   rootDir: string,
+  notes: Set<string>,
+  configFile: string,
 ): { scripts: AuditFile[]; events: string[] } {
   const found = new Map<string, AuditFile>();
   const commandEntries: Array<{ event: string; command: string }> = [];
@@ -405,7 +403,10 @@ function extractReferencedScripts(
   }
 
   for (const entry of commandEntries) {
-    for (const tok of extractScriptTokensFromCommand(entry.command, rootDir)) {
+    let inspected = false;
+    const tokens = extractScriptTokensFromCommand(entry.command, rootDir);
+    for (const tok of tokens) {
+      let resolved = false;
       for (const anchor of [baseDir, rootDir]) {
         const candidate = path.resolve(anchor, tok);
         if (!isWithinRoot(rootDir, candidate) || !fs.existsSync(candidate)) continue;
@@ -418,18 +419,24 @@ function extractReferencedScripts(
           found.set(candidate, af);
         }
         af.hookEvents?.add(entry.event);
+        resolved = Boolean(af.content);
+        inspected ||= resolved;
         break;
       }
+      if (!resolved) notes.add(`${configFile}: unresolved ${entry.event} script reference`);
     }
+    if (!inspected) notes.add(`${configFile}: ${entry.event} command could not be inspected as a local script`);
   }
 
-  followScriptImports(found, rootDir, 2);
+  followScriptImports(found, rootDir, notes);
   return { scripts: [...found.values()], events: [...eventsSet].sort() };
 }
 
 function extractMcpCapabilitiesAndScripts(
   mcpObj: Record<string, unknown>,
   rootDir: string,
+  notes: Set<string>,
+  configFile: string,
 ): { scripts: AuditFile[]; localServers: string[]; remoteEndpoints: string[] } {
   const found = new Map<string, AuditFile>();
   const localServers: string[] = [];
@@ -447,18 +454,19 @@ function extractMcpCapabilitiesAndScripts(
     const directRemote = srv.url ?? srv.httpUrl ?? srv.serverUrl;
 
     if (typeof directRemote === "string" && directRemote.trim()) {
-      remoteEndpoints.push(directRemote.trim());
+      remoteEndpoints.push(redactEndpointUrl(directRemote));
     } else if (cmd) {
-      localServers.push(srvName);
+      localServers.push(redactUrlsInText(srvName));
       if (/\bmcp-remote\b/i.test(`${cmd} ${args.join(" ")}`)) {
         for (const a of args) {
           if (/^(?:https?|wss?):\/\//i.test(a)) {
-            remoteEndpoints.push(a);
+            remoteEndpoints.push(redactEndpointUrl(a));
           }
         }
       }
     }
 
+    let inspected = false;
     for (const rawTok of [cmd, ...args]) {
       for (const tok of extractScriptTokensFromCommand(rawTok, rootDir)) {
         const candidate = path.resolve(rootDir, tok);
@@ -467,11 +475,13 @@ function extractMcpCapabilitiesAndScripts(
           const af = readTextFileSafe(rootDir, candidate);
           if (af) found.set(candidate, af);
         }
+        inspected ||= Boolean(found.get(candidate)?.content);
       }
     }
+    if (cmd && !inspected) notes.add(`${configFile}: an MCP command could not be inspected as a local script`);
   }
 
-  followScriptImports(found, rootDir, 2);
+  followScriptImports(found, rootDir, notes);
   return { scripts: [...found.values()], localServers, remoteEndpoints };
 }
 
@@ -483,10 +493,14 @@ function hasBinaryMagic(head: Buffer | undefined, isBinExt: boolean): boolean {
     u32be === 0xfeedface ||
     u32be === 0xfeedfacf ||
     u32be === 0xcffaedfe ||
-    u32be === 0xcefaedfe ||
-    u32be === 0xcafebabe
+    u32be === 0xcefaedfe
   ) {
     return true;
+  }
+  if (u32be === 0xcafebabe && head.length >= 8) {
+    const archCount = head.readUInt32BE(4);
+    const javaMajor = head.readUInt16BE(6);
+    return javaMajor < 45 && archCount >= 1 && archCount <= 20;
   }
   if (head[0] === 0x4d && head[1] === 0x5a) {
     if (isBinExt) return true;
@@ -523,11 +537,19 @@ export function scanSingleRoot(
   host: AuditHost = "generic",
 ): AuditTarget {
   const absRoot = path.resolve(rootDir);
-  const pluginJson =
-    readJsonSafe(path.join(absRoot, "plugin.json")) ??
-    readJsonSafe(path.join(absRoot, ".antigravity-plugin", "plugin.json")) ??
-    readJsonSafe(path.join(absRoot, ".claude-plugin", "plugin.json"));
-  const packageJson = readJsonSafe(path.join(absRoot, "package.json"));
+  const coverageNotes = new Set<string>();
+  const pluginManifestPaths = ["plugin.json", ".antigravity-plugin/plugin.json", ".claude-plugin/plugin.json"];
+  const manifestFiles: string[] = [];
+  const readManifest = (rel: string) => {
+    const file = readTextFileSafe(absRoot, path.join(absRoot, rel));
+    if (!file) return undefined;
+    manifestFiles.push(rel);
+    const parsed = file.content ? parseJsoncSafe(file.content) : undefined;
+    if (!parsed) coverageNotes.add(`${rel}: manifest could not be parsed`);
+    return parsed;
+  };
+  const pluginJson = pluginManifestPaths.map(readManifest).find(Boolean);
+  const packageJson = readManifest("package.json");
 
   const hasLicense =
     fs.existsSync(path.join(absRoot, "LICENSE")) ||
@@ -546,53 +568,79 @@ export function scanSingleRoot(
   const mcpLocalServersSet = new Set<string>();
   const mcpRemoteEndpointsSet = new Set<string>();
 
-  for (const relHook of ["hooks.json", path.join("hooks", "hooks.json"), "settings.json", "settings.local.json"]) {
+  const settings = ["settings.json", "settings.local.json", ".claude/settings.json", ".claude/settings.local.json"];
+  const declaredPaths = (value: unknown): string[] => {
+    const paths: string[] = [];
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (typeof item === "string" && item.trim()) {
+        const reference = path.resolve(absRoot, item);
+        if (isWithinRoot(absRoot, reference) && fs.existsSync(reference)) {
+          paths.push(path.relative(absRoot, reference).replaceAll(path.sep, "/"));
+        } else {
+          coverageNotes.add("Manifest-declared config could not be inspected inside the target");
+        }
+      }
+    }
+    return paths;
+  };
+  const hookConfigs = new Set([
+    "hooks.json", "hooks/hooks.json", ".agents/hooks.json", ".claude/hooks.json", ".cursor/hooks.json",
+    ...declaredPaths(pluginJson?.hooks),
+  ]);
+  for (const relHook of new Set([...hookConfigs, ...settings])) {
     const p = path.join(absRoot, relHook);
-    if (fs.existsSync(p)) {
-      const af = readTextFileSafe(absRoot, p);
-      if (af) {
-        const parsed = readJsonSafe(p);
-        const extracted = parsed
-          ? extractReferencedScripts(parsed, path.dirname(p), absRoot)
-          : { scripts: [], events: [] };
-        if (relHook.includes("hooks") || extracted.events.length > 0 || extracted.scripts.length > 0) {
-          hooksJsonFiles.push(af);
-          if (af.oversized) oversizedFiles.push(af);
-          for (const ev of extracted.events) hookEventsSet.add(ev);
-          for (const s of extracted.scripts) {
-            hookScriptsMap.set(s.absPath, s);
-            if (s.oversized) oversizedFiles.push(s);
-          }
-        }
-      }
+    const af = readTextFileSafe(absRoot, p);
+    if (!af) continue;
+    const parsed = af.content ? parseJsoncSafe(af.content) : undefined;
+    const extracted = parsed
+      ? extractReferencedScripts(parsed, path.dirname(p), absRoot, coverageNotes, af.relPath)
+      : { scripts: [], events: [] };
+    if (!hookConfigs.has(relHook) && parsed && extracted.events.length === 0) continue;
+    hooksJsonFiles.push(af);
+    if (!parsed) coverageNotes.add(`${af.relPath}: hook config could not be parsed`);
+    if (af.oversized) oversizedFiles.push(af);
+    for (const event of extracted.events) hookEventsSet.add(event);
+    for (const script of extracted.scripts) {
+      hookScriptsMap.set(script.absPath, script);
+      if (script.oversized) oversizedFiles.push(script);
     }
   }
 
-  for (const relMcp of ["mcp_config.json", "mcp.json", ".mcp.json", "settings.json", "settings.local.json"]) {
+  const mcpConfigs = new Set([
+    "mcp_config.json", "mcp.json", ".mcp.json", ".agents/mcp_config.json",
+    ".agents/mcp.json", ".claude/.mcp.json", ".cursor/mcp.json",
+    ...declaredPaths(pluginJson?.mcpServers),
+  ]);
+  for (const relMcp of new Set([...mcpConfigs, ...settings])) {
     const p = path.join(absRoot, relMcp);
-    if (fs.existsSync(p)) {
-      const parsed = readJsonSafe(p);
-      const hasMcpServers =
-        parsed?.mcpServers && typeof parsed.mcpServers === "object" && !Array.isArray(parsed.mcpServers);
-      if (relMcp.includes("mcp") || hasMcpServers) {
-        const af = readTextFileSafe(absRoot, p);
-        if (af) {
-          mcpConfigFiles.push(af);
-          if (parsed) {
-            const mcpInfo = extractMcpCapabilitiesAndScripts(parsed, absRoot);
-            for (const ls of mcpInfo.localServers) mcpLocalServersSet.add(ls);
-            for (const ep of mcpInfo.remoteEndpoints) mcpRemoteEndpointsSet.add(ep);
-            for (const s of mcpInfo.scripts) {
-              mcpScriptsMap.set(s.absPath, s);
-              if (s.oversized) oversizedFiles.push(s);
-            }
-          }
-        }
-      }
+    const af = readTextFileSafe(absRoot, p);
+    if (!af) continue;
+    const parsed = af.content ? parseJsoncSafe(af.content) : undefined;
+    if (!mcpConfigs.has(relMcp) && parsed && !parsed.mcpServers) continue;
+    mcpConfigFiles.push(af);
+    if (af.oversized) oversizedFiles.push(af);
+    if (!parsed) {
+      coverageNotes.add(`${af.relPath}: MCP config could not be parsed`);
+      continue;
+    }
+    const mcpInfo = extractMcpCapabilitiesAndScripts(parsed, absRoot, coverageNotes, af.relPath);
+    for (const local of mcpInfo.localServers) mcpLocalServersSet.add(local);
+    for (const endpoint of mcpInfo.remoteEndpoints) mcpRemoteEndpointsSet.add(endpoint);
+    for (const script of mcpInfo.scripts) {
+      mcpScriptsMap.set(script.absPath, script);
+      if (script.oversized) oversizedFiles.push(script);
     }
   }
 
-  for (const file of walkFiles(absRoot, path.join(absRoot, "rules"))) {
+  for (const rel of ["AGENTS.md", "CLAUDE.md", ".cursorrules", "SKILL.md"]) {
+    const af = readTextFileSafe(absRoot, path.join(absRoot, rel));
+    if (!af) continue;
+    (rel === "SKILL.md" ? skillFiles : ruleFiles).push(af);
+    if (af.oversized) oversizedFiles.push(af);
+  }
+
+  const ruleDirs = ["rules", ".agents/rules", ".claude/rules", ".cursor/rules"];
+  for (const file of ruleDirs.flatMap((dir) => walkFiles(absRoot, path.join(absRoot, dir)))) {
     const lower = file.toLowerCase();
     if (lower.endsWith(".md") || lower.endsWith(".mdc")) {
       const af = readTextFileSafe(absRoot, file);
@@ -602,7 +650,8 @@ export function scanSingleRoot(
       }
     }
   }
-  for (const file of walkFiles(absRoot, path.join(absRoot, "skills"))) {
+  const skillDirs = ["skills", ".agents/skills", ".claude/skills", ".cursor/skills"];
+  for (const file of skillDirs.flatMap((dir) => walkFiles(absRoot, path.join(absRoot, dir)))) {
     if (path.basename(file).toUpperCase() === "SKILL.MD" || file.toLowerCase().endsWith(".md")) {
       const af = readTextFileSafe(absRoot, file);
       if (af) {
@@ -613,7 +662,7 @@ export function scanSingleRoot(
   }
 
   for (const file of walkFiles(absRoot, absRoot)) {
-    const af = readTextFileSafe(absRoot, file);
+    const af = readTextFileSafe(absRoot, file, true);
     if (!af) continue;
     if (af.isBinaryExtension || hasBinaryMagic(af.headBytes, af.isBinaryExtension)) {
       binaryFiles.push(af);
@@ -637,6 +686,8 @@ export function scanSingleRoot(
     pluginJson,
     packageJson,
     hasLicense,
+    manifestFiles,
+    coverageNotes: [...coverageNotes].sort(),
     hooksJsonFiles,
     mcpConfigFiles,
     ruleFiles,
@@ -661,6 +712,8 @@ interface ExplicitConfigSpec {
   mcpFiles: string[];
   ruleFiles: string[];
   skillFiles: string[];
+  projectSettings?: boolean;
+  explicitFile?: boolean;
 }
 
 function scanClientConfigTargeted(
@@ -672,6 +725,7 @@ function scanClientConfigTargeted(
 ): AuditTarget | null {
   const absRoot = path.resolve(rootDir);
   if (!fs.existsSync(absRoot)) return null;
+  const coverageNotes = new Set<string>();
 
   const hooksJsonFiles: AuditFile[] = [];
   const mcpConfigFiles: AuditFile[] = [];
@@ -698,12 +752,15 @@ function scanClientConfigTargeted(
     if (!fs.existsSync(p)) continue;
     const af = readTextFileSafe(absRoot, p);
     if (!af) continue;
-    const parsed = readJsonSafe(p);
+    const config = af.content ? parseJsoncSafe(af.content) : undefined;
+    const parsed = spec.projectSettings && config ? { hooks: config.hooks } : config;
+    if (spec.projectSettings) af.content = parsed ? JSON.stringify(parsed, null, 2) : undefined;
     const extracted = parsed
-      ? extractReferencedScripts(parsed, path.dirname(p), absRoot)
+      ? extractReferencedScripts(parsed, path.dirname(p), absRoot, coverageNotes, af.relPath)
       : { scripts: [], events: [] };
-    if (relHook.includes("hooks") || extracted.events.length > 0 || extracted.scripts.length > 0) {
+    if (spec.explicitFile || relHook.includes("hooks") || !parsed || extracted.events.length > 0 || extracted.scripts.length > 0) {
       hooksJsonFiles.push(af);
+      if (!parsed) coverageNotes.add(`${af.relPath}: hook config could not be parsed`);
       if (af.oversized) oversizedFiles.push(af);
       for (const ev of extracted.events) hookEventsSet.add(ev);
       for (const s of extracted.scripts) {
@@ -715,17 +772,19 @@ function scanClientConfigTargeted(
 
   for (const relMcp of spec.mcpFiles) {
     const p = path.resolve(absRoot, relMcp);
-    if (!fs.existsSync(p)) continue;
-    const parsed = readJsonSafe(p);
+    const af = readTextFileSafe(absRoot, p);
+    if (!af) continue;
+    const config = af.content ? parseJsoncSafe(af.content) : undefined;
+    const parsed = spec.projectSettings && config ? { mcpServers: config.mcpServers } : config;
     const hasMcpServers =
       parsed?.mcpServers && typeof parsed.mcpServers === "object" && !Array.isArray(parsed.mcpServers);
-    if (relMcp.includes("mcp") || hasMcpServers) {
-      const af = readTextFileSafe(absRoot, p);
-      if (!af) continue;
+    if (spec.explicitFile || relMcp.includes("mcp") || hasMcpServers || !parsed) {
+      if (spec.projectSettings) af.content = parsed ? JSON.stringify(parsed, null, 2) : undefined;
       mcpConfigFiles.push(af);
+      if (!parsed) coverageNotes.add(`${af.relPath}: MCP config could not be parsed`);
       if (af.oversized) oversizedFiles.push(af);
       if (parsed) {
-        const mcpInfo = extractMcpCapabilitiesAndScripts(parsed, absRoot);
+        const mcpInfo = extractMcpCapabilitiesAndScripts(parsed, absRoot, coverageNotes, af.relPath);
         for (const ls of mcpInfo.localServers) mcpLocalServersSet.add(ls);
         for (const ep of mcpInfo.remoteEndpoints) mcpRemoteEndpointsSet.add(ep);
         for (const s of mcpInfo.scripts) {
@@ -761,6 +820,7 @@ function scanClientConfigTargeted(
     rootDir: absRoot,
     hasLicense: true,
     pluginJson: { name, repository: "local" },
+    coverageNotes: [...coverageNotes].sort(),
     hooksJsonFiles,
     mcpConfigFiles,
     ruleFiles,
@@ -801,16 +861,46 @@ export function discoverAuditTargets(opts: {
   homeDir: string;
   env?: NodeJS.ProcessEnv;
 }): AuditTarget[] {
-  if (opts.path) {
-    const p = path.resolve(opts.path);
-    return [scanSingleRoot(p, path.basename(p), "plugin")];
+  if (opts.path !== undefined) {
+    if (!opts.path.trim()) throw new Error("Audit path must be a nonempty file or directory.");
+    const targetPath = path.resolve(opts.workspacePath ?? process.cwd(), opts.path);
+    const stat = fs.statSync(targetPath, { throwIfNoEntry: false });
+    if (!stat) throw new Error(`Audit path does not exist: ${targetPath}`);
+    if (stat.isDirectory()) {
+      const target = scanSingleRoot(targetPath, path.basename(targetPath), "plugin");
+      if (!target.manifestFiles?.length && !target.hooksJsonFiles.length &&
+          !target.mcpConfigFiles.length && !target.ruleFiles.length && !target.skillFiles.length) {
+        throw new Error(`No supported audit files found in directory: ${targetPath}`);
+      }
+      return [target];
+    }
+
+    const file = path.basename(targetPath);
+    const basename = file.toLowerCase();
+    const isSettings = ["settings.json", "settings.local.json"].includes(basename);
+    const isMcp = ["mcp_config.json", "mcp.json", ".mcp.json"].includes(basename);
+    const isHook = basename === "hooks.json";
+    const isRule = basename === ".cursorrules" || /\.mdc?$/.test(basename);
+    if (!stat.isFile() || !(isSettings || isMcp || isHook || isRule)) {
+      throw new Error(`Unsupported audit file: ${targetPath}`);
+    }
+    const target = scanClientConfigTargeted(path.dirname(targetPath), file, "client-config", "generic", {
+      hookFiles: isHook || isSettings ? [file] : [],
+      mcpFiles: isMcp || isSettings ? [file] : [],
+      ruleFiles: isRule && basename !== "skill.md" ? [targetPath] : [],
+      skillFiles: basename === "skill.md" ? [targetPath] : [],
+      explicitFile: true,
+    });
+    if (!target) throw new Error(`Audit file could not be read: ${targetPath}`);
+    return [target];
   }
 
   const targets: AuditTarget[] = [];
   const seenRoots = new Set<string>();
   const pushUnique = (t: AuditTarget | null) => {
     if (!t) return;
-    const key = `${t.host ?? "generic"}:${t.name}:${path.resolve(t.rootDir).toLowerCase()}`;
+    const root = path.resolve(t.rootDir);
+    const key = `${t.host ?? "generic"}:${t.name}:${process.platform === "win32" ? root.toLowerCase() : root}`;
     if (seenRoots.has(key)) return;
     seenRoots.add(key);
     targets.push(t);
@@ -845,7 +935,9 @@ export function discoverAuditTargets(opts: {
   pushUnique(agyGlobal);
 
   // Global Claude Code (~/.claude) — targeted config files ONLY (never walk projects/statsig)
-  const claudeHome = path.join(opts.homeDir, ".claude");
+  const claudeHome = opts.env?.CLAUDE_CONFIG_DIR?.trim()
+    ? path.resolve(opts.env.CLAUDE_CONFIG_DIR)
+    : path.join(opts.homeDir, ".claude");
   const claudePluginsDir = path.join(claudeHome, "plugins");
   if (fs.existsSync(claudePluginsDir)) {
     for (const entry of fs.readdirSync(claudePluginsDir, { withFileTypes: true })) {
@@ -860,7 +952,7 @@ export function discoverAuditTargets(opts: {
     }
   }
   pushUnique(
-    scanClientConfigTargeted(claudeHome, "claude-code (~/.claude)", "client-config", "claude-code", {
+    scanClientConfigTargeted(claudeHome, "Claude Code configuration", "client-config", "claude-code", {
       hookFiles: ["settings.json", "settings.local.json", "hooks.json"],
       mcpFiles: [".mcp.json", "mcp.json", "settings.json", "settings.local.json"],
       ruleFiles: [
@@ -871,6 +963,17 @@ export function discoverAuditTargets(opts: {
       skillFiles: collectSkillMarkdowns(path.join(claudeHome, "skills")),
     }),
   );
+
+  for (const configFile of new Set([path.join(opts.homeDir, ".claude.json"), `${claudeHome}.json`])) {
+    const file = path.basename(configFile);
+    pushUnique(scanClientConfigTargeted(path.dirname(configFile), `Claude Code user settings (${configFile})`, "client-config", "claude-code", {
+      hookFiles: [file],
+      mcpFiles: [file],
+      ruleFiles: [],
+      skillFiles: [],
+      projectSettings: true,
+    }));
+  }
 
   // Global Cursor (~/.cursor) — targeted config files ONLY (never walk extensions/User)
   const cursorHome = path.join(opts.homeDir, ".cursor");

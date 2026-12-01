@@ -7,7 +7,7 @@ import {
   type PathContext,
 } from "./paths.js";
 import { parseShellCommands, type ParsedCommand } from "./shell-parse.js";
-import { extractDeleteCommandTargets, extractShellMutationTargets } from "./shell-targets.js";
+import { commandContexts, extractDeleteCommandTargets, extractShellMutationTargets } from "./shell-targets.js";
 
 export type GuardDecision = "deny" | "force_ask";
 
@@ -456,9 +456,10 @@ function checkSingleCommand(cmd: ParsedCommand, fullCommand: string, ctx: PathCo
   }
 
   // G103: Sensitive credential/config paths referenced in command args
-  const isEchoText =
-    PURE_TEXT_ECHO_COMMANDS.has(exe) ||
-    (exe === "git" && (parseGitSubcommand(cmd.args)?.subcommand === "commit" || parseGitSubcommand(cmd.args)?.subcommand === "log"));
+  const gitSub = exe === "git" ? parseGitSubcommand(cmd.args)?.subcommand : undefined;
+  const isPathQuery = ["test-path", "test", "["].includes(exe) ||
+    (gitSub !== undefined && ["check-ignore", "status", "ls-files"].includes(gitSub));
+  const isEchoText = PURE_TEXT_ECHO_COMMANDS.has(exe) || gitSub === "commit" || gitSub === "log" || isPathQuery;
 
   if (!isEchoText) {
     let argsToInspect = cmd.args;
@@ -512,11 +513,14 @@ export function evaluateCommand(
     return null;
   }
 
-  const commands = parseShellCommands(commandLine);
-  let bestForceAsk: GuardMatch | null = null;
+  const parseState = { depthExceeded: false };
+  const commands = parseShellCommands(commandLine, 0, parseState);
+  let bestForceAsk: GuardMatch | null = parseState.depthExceeded
+    ? { decision: "force_ask", ruleId: "G107", summaryKey: "G107", detail: "nested commands require manual review" }
+    : null;
 
-  for (const cmd of commands) {
-    const match = checkSingleCommand(cmd, commandLine, ctx);
+  for (const { cmd, ctx: currentCtx } of commandContexts(commands, ctx)) {
+    const match = checkSingleCommand(cmd, commandLine, currentCtx);
     if (!match) continue;
     if (config && isSegmentAllowlisted(cmd.rawSegment, match.ruleId, config)) {
       continue;
@@ -529,6 +533,7 @@ export function evaluateCommand(
 }
 
 export function evaluateFileWrite(targetPaths: string[], ctx: PathContext): GuardMatch | null {
+  let firstWarning: GuardMatch | null = null;
   for (const target of targetPaths) {
     if (!target.trim()) continue;
     const tamper = isGuardSelfTamperPath(target, ctx);
@@ -542,15 +547,16 @@ export function evaluateFileWrite(targetPaths: string[], ctx: PathContext): Guar
     }
     const sens = isSensitivePath(target, ctx);
     if (sens.matched) {
-      return {
+      firstWarning ??= {
         decision: "force_ask",
         ruleId: "G106",
         summaryKey: "G106",
         detail: `writing to sensitive file (${sens.label ?? target})`,
       };
+      continue;
     }
     if (!isInsideAllowedWriteRoots(target, ctx)) {
-      return {
+      firstWarning ??= {
         decision: "force_ask",
         ruleId: "G106",
         summaryKey: "G106",
@@ -558,5 +564,5 @@ export function evaluateFileWrite(targetPaths: string[], ctx: PathContext): Guar
       };
     }
   }
-  return null;
+  return firstWarning;
 }

@@ -7,6 +7,7 @@ import path7 from "node:path";
 
 // src/audit/report.ts
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 var RULE_CATALOG = {
   A001: {
     short: "Remote download piped into shell or dynamic evaluator",
@@ -60,23 +61,25 @@ function formatCapabilitySummary(t) {
   if (c.skillsCount > 0 || c.rulesCount > 0) parts.push(`skills:${c.skillsCount} rules:${c.rulesCount}`);
   return parts.length > 0 ? parts.join(" | ") : "none";
 }
+function staticFindingSummary(target) {
+  const { filesInspected, scriptsInspected } = target.coverage;
+  return `0 static findings (${filesInspected} files, ${scriptsInspected} scripts inspected)`;
+}
 function sarifLevel(sev) {
   if (sev === "critical" || sev === "high") return "error";
   if (sev === "medium") return "warning";
   return "note";
 }
-function toSafeSarifUri(target, relFile, workspaceRoot) {
-  const cleanFile = relFile.replace(/\\/g, "/").replace(/^\/+/, "").replace(/^[a-zA-Z]:\/+/, "");
-  if (workspaceRoot) {
-    const abs = path.resolve(target.rootDir, cleanFile);
-    const rel = path.relative(path.resolve(workspaceRoot), abs).replace(/\\/g, "/");
-    if (rel && rel !== ".." && !rel.startsWith("../") && !path.isAbsolute(rel)) {
-      return rel;
-    }
+function toSarifLocation(target, relFile, workspaceRoot) {
+  const abs = path.resolve(target.rootDir, relFile);
+  const rel = path.relative(workspaceRoot ?? target.rootDir, abs);
+  if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
+    return { uri: pathToFileURL(abs).href };
   }
-  const safeTarget = target.name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "target";
-  const candidate = cleanFile || "plugin.json";
-  return target.name && candidate.includes("/") ? candidate : `${safeTarget}/${candidate}`;
+  return {
+    uri: rel.split(path.sep).map(encodeURIComponent).join("/"),
+    uriBaseId: "%SRCROOT%"
+  };
 }
 function formatAuditSarif(report, workspaceRoot) {
   const rulesById = /* @__PURE__ */ new Map();
@@ -92,28 +95,21 @@ function formatAuditSarif(report, workspaceRoot) {
           helpUri: meta?.helpUri ?? "https://github.com/safelatch-dev/safelatch"
         });
       }
-      const uri = toSafeSarifUri(target, finding.file, workspaceRoot);
-      const displayPath = path.join(target.rootDir, finding.file).replace(/\\/g, "/");
       results.push({
         ruleId: finding.ruleId,
         level: sarifLevel(finding.severity),
         message: {
           text: `[${target.name}] ${finding.message}`
         },
-        locations: [
-          {
+        ...finding.file ? {
+          locations: [{
             physicalLocation: {
-              artifactLocation: {
-                uri,
-                uriBaseId: "%SRCROOT%",
-                description: { text: displayPath }
-              },
-              region: {
-                startLine: Math.max(1, finding.line ?? 1)
-              }
+              artifactLocation: toSarifLocation(target, finding.file, workspaceRoot),
+              ...finding.line ? { region: { startLine: finding.line } } : {}
             }
-          }
-        ]
+          }]
+        } : {},
+        ...target.coverage.notes.length ? { properties: { coverageNotes: target.coverage.notes } } : {}
       });
     }
   }
@@ -125,12 +121,20 @@ function formatAuditSarif(report, workspaceRoot) {
         tool: {
           driver: {
             name: "SafeLatch",
-            semanticVersion: "0.2.0",
+            semanticVersion: "0.2.1",
             informationUri: "https://github.com/safelatch-dev/safelatch",
             rules: [...rulesById.values()]
           }
         },
-        results
+        results,
+        ...workspaceRoot ? {
+          originalUriBaseIds: {
+            "%SRCROOT%": { uri: pathToFileURL(path.resolve(workspaceRoot) + path.sep).href }
+          }
+        } : {},
+        properties: {
+          coverage: report.targets.map((target) => ({ target: target.name, ...target.coverage }))
+        }
       }
     ]
   };
@@ -160,10 +164,11 @@ function formatAuditReport(report, format, useColor = false, workspaceRoot) {
       );
     }
     for (const t of report.targets) {
-      if (t.findings.length === 0) continue;
-      lines2.push("", `## ${t.name} (${t.grade}, ${t.score}/100)`);
+      lines2.push("", `## ${escapeMdCell(t.name)} (${t.grade}, ${t.score}/100)`);
+      if (!t.findings.length) lines2.push(`- ${staticFindingSummary(t)}`);
+      for (const note of t.coverage.notes) lines2.push(`- Coverage: ${escapeMdCell(note)}`);
       for (const f of t.findings) {
-        lines2.push(`- **[${f.severity.toUpperCase()}] ${f.ruleId}** (${f.file}): ${f.message}`);
+        lines2.push(`- **[${f.severity.toUpperCase()}] ${f.ruleId}** ${f.file ? `(${escapeMdCell(f.file)}) ` : ""}${escapeMdCell(f.message)}`);
       }
     }
     return `${lines2.join("\n")}
@@ -182,13 +187,14 @@ function formatAuditReport(report, format, useColor = false, workspaceRoot) {
     const hostTag = t.host ? `[${t.host}] ` : "";
     lines.push(`${gradeBadge} ${hostTag}${t.name} (${t.rootDir})`);
     lines.push(`  X-Ray: ${formatCapabilitySummary(t)}`);
+    for (const note of t.coverage.notes) lines.push(`  - Coverage: ${note}`);
     if (t.findings.length === 0) {
-      lines.push("  - Clean (0 findings)");
+      lines.push(`  - ${staticFindingSummary(t)}`);
     } else {
       for (const f of t.findings) {
         const sevCode = f.severity === "critical" || f.severity === "high" ? "31" : f.severity === "medium" ? "33" : "36";
         const sevLabel = colorize(f.severity.toUpperCase(), sevCode, useColor);
-        lines.push(`  - ${sevLabel} ${f.ruleId} (${f.file}): ${f.message}`);
+        lines.push(`  - ${sevLabel} ${f.ruleId}${f.file ? ` (${f.file})` : ""}: ${f.message}`);
       }
     }
   }
@@ -199,6 +205,30 @@ function formatAuditReport(report, format, useColor = false, workspaceRoot) {
 // src/audit/scan.ts
 import fs from "node:fs";
 import path2 from "node:path";
+
+// src/audit/urls.ts
+function redactEndpointUrl(rawUrl) {
+  const raw = rawUrl.trim();
+  try {
+    const url = new URL(raw);
+    if (url.host) {
+      const auth = url.username || url.password ? "***@" : "";
+      const hasQuery = url.search.length > 0 || raw.split("#", 1)[0].includes("?");
+      const query2 = hasQuery ? "?[redacted]" : "";
+      return url.protocol + "//" + auth + url.host + url.pathname + query2;
+    }
+  } catch {
+  }
+  const withoutFragment = raw.split("#", 1)[0] ?? "";
+  const query = withoutFragment.indexOf("?");
+  const endpoint = query < 0 ? withoutFragment : withoutFragment.slice(0, query);
+  return endpoint.replace(/^((?:[a-z][a-z0-9+.-]*:)?[\\/]{2,})?[^\\/]*@/i, "$1***@") + (query < 0 ? "" : "?[redacted]");
+}
+function redactUrlsInText(text) {
+  return text.replace(/\b(?:https?|wss?):\/\/[^\s"'<>]+/gi, redactEndpointUrl);
+}
+
+// src/audit/scan.ts
 var MAX_READ_BYTES = 1024 * 1024;
 var SKIP_DIRS = /* @__PURE__ */ new Set([".git", "node_modules", ".test-dist", "coverage"]);
 var BINARY_EXTENSIONS = /* @__PURE__ */ new Set([".exe", ".dll", ".so", ".dylib", ".node", ".bin"]);
@@ -211,7 +241,9 @@ var HOOK_EVENT_KEYS = [
   "Stop",
   "UserPromptSubmit",
   "BeforeShellExecution",
-  "AfterFileEdit"
+  "AfterFileEdit",
+  "beforeShellExecution",
+  "afterFileEdit"
 ];
 function stripJsoncCommentsAndTrailingCommas(raw) {
   const input = raw.replace(/^\uFEFF/, "");
@@ -306,24 +338,14 @@ function isWithinRoot(rootDir, candidate) {
   const rel = path2.relative(realRoot, realCandidate);
   return rel !== ".." && !rel.startsWith(`..${path2.sep}`) && !path2.isAbsolute(rel);
 }
-function readJsonSafe(filePath) {
-  try {
-    if (!fs.existsSync(filePath)) return void 0;
-    const st = fs.lstatSync(filePath);
-    if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_READ_BYTES) return void 0;
-    return parseJsoncSafe(fs.readFileSync(filePath, "utf8"));
-  } catch {
-    return void 0;
-  }
-}
-function readTextFileSafe(rootDir, absPath) {
+function readTextFileSafe(rootDir, absPath, headOnly = false) {
   try {
     const st = fs.lstatSync(absPath);
     if (st.isSymbolicLink() || !st.isFile()) return null;
     if (!isWithinRoot(rootDir, absPath)) return null;
     const ext = path2.extname(absPath).toLowerCase();
     const isBinaryExtension = BINARY_EXTENSIONS.has(ext);
-    if (st.size > MAX_READ_BYTES || isBinaryExtension) {
+    if (headOnly || st.size > MAX_READ_BYTES || isBinaryExtension) {
       const fd = fs.openSync(absPath, "r");
       try {
         const head = Buffer.alloc(Math.min(64, st.size));
@@ -453,15 +475,18 @@ function extractCommandEntriesFromHooksContainer(container, commandEntries, even
     }
   }
 }
-function followScriptImports(initialScripts, rootDir, maxHops = 2) {
+function followScriptImports(initialScripts, rootDir, notes, maxHops = 2) {
   let frontier = [...initialScripts.values()];
-  for (let hop = 0; hop < maxHops && frontier.length > 0; hop++) {
+  for (let hop = 0; hop <= maxHops && frontier.length > 0; hop++) {
     const nextFrontier = [];
     for (const af of frontier) {
       if (!af.content) continue;
+      if (/\b(?:import|require)\s*\(\s*(?=[^'"\s])/.test(af.content)) {
+        notes.add(af.relPath + ": dynamic script imports may be outside static inspection coverage");
+      }
       const dir = path2.dirname(af.absPath);
       const candidates = [];
-      const importRe = /(?:from|import\s*\(|require\s*\()\s*['"](\.[^'"]+)['"]/g;
+      const importRe = /(?:\bfrom\b|\bimport(?:\s*\()?\s*|\brequire\s*\()\s*['"](\.[^'"]+)['"]/g;
       for (const m of af.content.matchAll(importRe)) {
         if (m[1]) candidates.push(path2.resolve(dir, m[1]));
       }
@@ -470,16 +495,13 @@ function followScriptImports(initialScripts, rootDir, maxHops = 2) {
         if (m[1]) candidates.push(path2.join(rootDir, "dist", m[1]));
       }
       for (const cand of candidates) {
-        if (!isWithinRoot(rootDir, cand) || !fs.existsSync(cand)) continue;
-        try {
-          if (!fs.lstatSync(cand).isFile()) continue;
-        } catch {
-          continue;
-        }
         let target = initialScripts.get(cand);
         if (!target) {
-          const loaded = readTextFileSafe(rootDir, cand);
-          if (!loaded) continue;
+          const loaded = hop < maxHops ? readTextFileSafe(rootDir, cand) : null;
+          if (!loaded?.content) {
+            notes.add(`${af.relPath}: referenced script was outside static inspection coverage`);
+            if (!loaded) continue;
+          }
           loaded.hookEvents = new Set(af.hookEvents ?? []);
           target = loaded;
           initialScripts.set(cand, target);
@@ -493,7 +515,7 @@ function followScriptImports(initialScripts, rootDir, maxHops = 2) {
     frontier = nextFrontier;
   }
 }
-function extractReferencedScripts(hooksObj, baseDir, rootDir) {
+function extractReferencedScripts(hooksObj, baseDir, rootDir, notes, configFile) {
   const found = /* @__PURE__ */ new Map();
   const commandEntries = [];
   const eventsSet = /* @__PURE__ */ new Set();
@@ -510,7 +532,10 @@ function extractReferencedScripts(hooksObj, baseDir, rootDir) {
     extractCommandEntriesFromHooksContainer(val, commandEntries, eventsSet);
   }
   for (const entry of commandEntries) {
-    for (const tok of extractScriptTokensFromCommand(entry.command, rootDir)) {
+    let inspected = false;
+    const tokens = extractScriptTokensFromCommand(entry.command, rootDir);
+    for (const tok of tokens) {
+      let resolved = false;
       for (const anchor of [baseDir, rootDir]) {
         const candidate = path2.resolve(anchor, tok);
         if (!isWithinRoot(rootDir, candidate) || !fs.existsSync(candidate)) continue;
@@ -523,14 +548,18 @@ function extractReferencedScripts(hooksObj, baseDir, rootDir) {
           found.set(candidate, af);
         }
         af.hookEvents?.add(entry.event);
+        resolved = Boolean(af.content);
+        inspected ||= resolved;
         break;
       }
+      if (!resolved) notes.add(`${configFile}: unresolved ${entry.event} script reference`);
     }
+    if (!inspected) notes.add(`${configFile}: ${entry.event} command could not be inspected as a local script`);
   }
-  followScriptImports(found, rootDir, 2);
+  followScriptImports(found, rootDir, notes);
   return { scripts: [...found.values()], events: [...eventsSet].sort() };
 }
-function extractMcpCapabilitiesAndScripts(mcpObj, rootDir) {
+function extractMcpCapabilitiesAndScripts(mcpObj, rootDir, notes, configFile) {
   const found = /* @__PURE__ */ new Map();
   const localServers = [];
   const remoteEndpoints = [];
@@ -545,17 +574,18 @@ function extractMcpCapabilitiesAndScripts(mcpObj, rootDir) {
     const cmd = typeof srv.command === "string" ? srv.command : "";
     const directRemote = srv.url ?? srv.httpUrl ?? srv.serverUrl;
     if (typeof directRemote === "string" && directRemote.trim()) {
-      remoteEndpoints.push(directRemote.trim());
+      remoteEndpoints.push(redactEndpointUrl(directRemote));
     } else if (cmd) {
-      localServers.push(srvName);
+      localServers.push(redactUrlsInText(srvName));
       if (/\bmcp-remote\b/i.test(`${cmd} ${args.join(" ")}`)) {
         for (const a of args) {
           if (/^(?:https?|wss?):\/\//i.test(a)) {
-            remoteEndpoints.push(a);
+            remoteEndpoints.push(redactEndpointUrl(a));
           }
         }
       }
     }
+    let inspected = false;
     for (const rawTok of [cmd, ...args]) {
       for (const tok of extractScriptTokensFromCommand(rawTok, rootDir)) {
         const candidate = path2.resolve(rootDir, tok);
@@ -564,18 +594,25 @@ function extractMcpCapabilitiesAndScripts(mcpObj, rootDir) {
           const af = readTextFileSafe(rootDir, candidate);
           if (af) found.set(candidate, af);
         }
+        inspected ||= Boolean(found.get(candidate)?.content);
       }
     }
+    if (cmd && !inspected) notes.add(`${configFile}: an MCP command could not be inspected as a local script`);
   }
-  followScriptImports(found, rootDir, 2);
+  followScriptImports(found, rootDir, notes);
   return { scripts: [...found.values()], localServers, remoteEndpoints };
 }
 function hasBinaryMagic(head, isBinExt) {
   if (!head || head.length < 4) return false;
   if (head[0] === 127 && head[1] === 69 && head[2] === 76 && head[3] === 70) return true;
   const u32be = head.readUInt32BE(0);
-  if (u32be === 4277009102 || u32be === 4277009103 || u32be === 3489328638 || u32be === 3472551422 || u32be === 3405691582) {
+  if (u32be === 4277009102 || u32be === 4277009103 || u32be === 3489328638 || u32be === 3472551422) {
     return true;
+  }
+  if (u32be === 3405691582 && head.length >= 8) {
+    const archCount = head.readUInt32BE(4);
+    const javaMajor = head.readUInt16BE(6);
+    return javaMajor < 45 && archCount >= 1 && archCount <= 20;
   }
   if (head[0] === 77 && head[1] === 90) {
     if (isBinExt) return true;
@@ -598,8 +635,19 @@ function finalizeCapabilities(eventsSet, hookScriptsMap, localServersSet, remote
 }
 function scanSingleRoot(rootDir, name, kind, host = "generic") {
   const absRoot = path2.resolve(rootDir);
-  const pluginJson = readJsonSafe(path2.join(absRoot, "plugin.json")) ?? readJsonSafe(path2.join(absRoot, ".antigravity-plugin", "plugin.json")) ?? readJsonSafe(path2.join(absRoot, ".claude-plugin", "plugin.json"));
-  const packageJson = readJsonSafe(path2.join(absRoot, "package.json"));
+  const coverageNotes = /* @__PURE__ */ new Set();
+  const pluginManifestPaths = ["plugin.json", ".antigravity-plugin/plugin.json", ".claude-plugin/plugin.json"];
+  const manifestFiles = [];
+  const readManifest = (rel) => {
+    const file = readTextFileSafe(absRoot, path2.join(absRoot, rel));
+    if (!file) return void 0;
+    manifestFiles.push(rel);
+    const parsed = file.content ? parseJsoncSafe(file.content) : void 0;
+    if (!parsed) coverageNotes.add(`${rel}: manifest could not be parsed`);
+    return parsed;
+  };
+  const pluginJson = pluginManifestPaths.map(readManifest).find(Boolean);
+  const packageJson = readManifest("package.json");
   const hasLicense = fs.existsSync(path2.join(absRoot, "LICENSE")) || fs.existsSync(path2.join(absRoot, "LICENSE.md")) || fs.existsSync(path2.join(absRoot, "LICENSE.txt"));
   const hooksJsonFiles = [];
   const mcpConfigFiles = [];
@@ -612,48 +660,83 @@ function scanSingleRoot(rootDir, name, kind, host = "generic") {
   const hookEventsSet = /* @__PURE__ */ new Set();
   const mcpLocalServersSet = /* @__PURE__ */ new Set();
   const mcpRemoteEndpointsSet = /* @__PURE__ */ new Set();
-  for (const relHook of ["hooks.json", path2.join("hooks", "hooks.json"), "settings.json", "settings.local.json"]) {
+  const settings = ["settings.json", "settings.local.json", ".claude/settings.json", ".claude/settings.local.json"];
+  const declaredPaths = (value) => {
+    const paths = [];
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (typeof item === "string" && item.trim()) {
+        const reference = path2.resolve(absRoot, item);
+        if (isWithinRoot(absRoot, reference) && fs.existsSync(reference)) {
+          paths.push(path2.relative(absRoot, reference).replaceAll(path2.sep, "/"));
+        } else {
+          coverageNotes.add("Manifest-declared config could not be inspected inside the target");
+        }
+      }
+    }
+    return paths;
+  };
+  const hookConfigs = /* @__PURE__ */ new Set([
+    "hooks.json",
+    "hooks/hooks.json",
+    ".agents/hooks.json",
+    ".claude/hooks.json",
+    ".cursor/hooks.json",
+    ...declaredPaths(pluginJson?.hooks)
+  ]);
+  for (const relHook of /* @__PURE__ */ new Set([...hookConfigs, ...settings])) {
     const p = path2.join(absRoot, relHook);
-    if (fs.existsSync(p)) {
-      const af = readTextFileSafe(absRoot, p);
-      if (af) {
-        const parsed = readJsonSafe(p);
-        const extracted = parsed ? extractReferencedScripts(parsed, path2.dirname(p), absRoot) : { scripts: [], events: [] };
-        if (relHook.includes("hooks") || extracted.events.length > 0 || extracted.scripts.length > 0) {
-          hooksJsonFiles.push(af);
-          if (af.oversized) oversizedFiles.push(af);
-          for (const ev of extracted.events) hookEventsSet.add(ev);
-          for (const s of extracted.scripts) {
-            hookScriptsMap.set(s.absPath, s);
-            if (s.oversized) oversizedFiles.push(s);
-          }
-        }
-      }
+    const af = readTextFileSafe(absRoot, p);
+    if (!af) continue;
+    const parsed = af.content ? parseJsoncSafe(af.content) : void 0;
+    const extracted = parsed ? extractReferencedScripts(parsed, path2.dirname(p), absRoot, coverageNotes, af.relPath) : { scripts: [], events: [] };
+    if (!hookConfigs.has(relHook) && parsed && extracted.events.length === 0) continue;
+    hooksJsonFiles.push(af);
+    if (!parsed) coverageNotes.add(`${af.relPath}: hook config could not be parsed`);
+    if (af.oversized) oversizedFiles.push(af);
+    for (const event of extracted.events) hookEventsSet.add(event);
+    for (const script of extracted.scripts) {
+      hookScriptsMap.set(script.absPath, script);
+      if (script.oversized) oversizedFiles.push(script);
     }
   }
-  for (const relMcp of ["mcp_config.json", "mcp.json", ".mcp.json", "settings.json", "settings.local.json"]) {
+  const mcpConfigs = /* @__PURE__ */ new Set([
+    "mcp_config.json",
+    "mcp.json",
+    ".mcp.json",
+    ".agents/mcp_config.json",
+    ".agents/mcp.json",
+    ".claude/.mcp.json",
+    ".cursor/mcp.json",
+    ...declaredPaths(pluginJson?.mcpServers)
+  ]);
+  for (const relMcp of /* @__PURE__ */ new Set([...mcpConfigs, ...settings])) {
     const p = path2.join(absRoot, relMcp);
-    if (fs.existsSync(p)) {
-      const parsed = readJsonSafe(p);
-      const hasMcpServers = parsed?.mcpServers && typeof parsed.mcpServers === "object" && !Array.isArray(parsed.mcpServers);
-      if (relMcp.includes("mcp") || hasMcpServers) {
-        const af = readTextFileSafe(absRoot, p);
-        if (af) {
-          mcpConfigFiles.push(af);
-          if (parsed) {
-            const mcpInfo = extractMcpCapabilitiesAndScripts(parsed, absRoot);
-            for (const ls of mcpInfo.localServers) mcpLocalServersSet.add(ls);
-            for (const ep of mcpInfo.remoteEndpoints) mcpRemoteEndpointsSet.add(ep);
-            for (const s of mcpInfo.scripts) {
-              mcpScriptsMap.set(s.absPath, s);
-              if (s.oversized) oversizedFiles.push(s);
-            }
-          }
-        }
-      }
+    const af = readTextFileSafe(absRoot, p);
+    if (!af) continue;
+    const parsed = af.content ? parseJsoncSafe(af.content) : void 0;
+    if (!mcpConfigs.has(relMcp) && parsed && !parsed.mcpServers) continue;
+    mcpConfigFiles.push(af);
+    if (af.oversized) oversizedFiles.push(af);
+    if (!parsed) {
+      coverageNotes.add(`${af.relPath}: MCP config could not be parsed`);
+      continue;
+    }
+    const mcpInfo = extractMcpCapabilitiesAndScripts(parsed, absRoot, coverageNotes, af.relPath);
+    for (const local of mcpInfo.localServers) mcpLocalServersSet.add(local);
+    for (const endpoint of mcpInfo.remoteEndpoints) mcpRemoteEndpointsSet.add(endpoint);
+    for (const script of mcpInfo.scripts) {
+      mcpScriptsMap.set(script.absPath, script);
+      if (script.oversized) oversizedFiles.push(script);
     }
   }
-  for (const file of walkFiles(absRoot, path2.join(absRoot, "rules"))) {
+  for (const rel of ["AGENTS.md", "CLAUDE.md", ".cursorrules", "SKILL.md"]) {
+    const af = readTextFileSafe(absRoot, path2.join(absRoot, rel));
+    if (!af) continue;
+    (rel === "SKILL.md" ? skillFiles : ruleFiles).push(af);
+    if (af.oversized) oversizedFiles.push(af);
+  }
+  const ruleDirs = ["rules", ".agents/rules", ".claude/rules", ".cursor/rules"];
+  for (const file of ruleDirs.flatMap((dir) => walkFiles(absRoot, path2.join(absRoot, dir)))) {
     const lower = file.toLowerCase();
     if (lower.endsWith(".md") || lower.endsWith(".mdc")) {
       const af = readTextFileSafe(absRoot, file);
@@ -663,7 +746,8 @@ function scanSingleRoot(rootDir, name, kind, host = "generic") {
       }
     }
   }
-  for (const file of walkFiles(absRoot, path2.join(absRoot, "skills"))) {
+  const skillDirs = ["skills", ".agents/skills", ".claude/skills", ".cursor/skills"];
+  for (const file of skillDirs.flatMap((dir) => walkFiles(absRoot, path2.join(absRoot, dir)))) {
     if (path2.basename(file).toUpperCase() === "SKILL.MD" || file.toLowerCase().endsWith(".md")) {
       const af = readTextFileSafe(absRoot, file);
       if (af) {
@@ -673,7 +757,7 @@ function scanSingleRoot(rootDir, name, kind, host = "generic") {
     }
   }
   for (const file of walkFiles(absRoot, absRoot)) {
-    const af = readTextFileSafe(absRoot, file);
+    const af = readTextFileSafe(absRoot, file, true);
     if (!af) continue;
     if (af.isBinaryExtension || hasBinaryMagic(af.headBytes, af.isBinaryExtension)) {
       binaryFiles.push(af);
@@ -688,6 +772,8 @@ function scanSingleRoot(rootDir, name, kind, host = "generic") {
     pluginJson,
     packageJson,
     hasLicense,
+    manifestFiles,
+    coverageNotes: [...coverageNotes].sort(),
     hooksJsonFiles,
     mcpConfigFiles,
     ruleFiles,
@@ -709,6 +795,7 @@ function scanSingleRoot(rootDir, name, kind, host = "generic") {
 function scanClientConfigTargeted(rootDir, name, kind, host, spec) {
   const absRoot = path2.resolve(rootDir);
   if (!fs.existsSync(absRoot)) return null;
+  const coverageNotes = /* @__PURE__ */ new Set();
   const hooksJsonFiles = [];
   const mcpConfigFiles = [];
   const ruleFiles = [];
@@ -732,10 +819,13 @@ function scanClientConfigTargeted(rootDir, name, kind, host, spec) {
     if (!fs.existsSync(p)) continue;
     const af = readTextFileSafe(absRoot, p);
     if (!af) continue;
-    const parsed = readJsonSafe(p);
-    const extracted = parsed ? extractReferencedScripts(parsed, path2.dirname(p), absRoot) : { scripts: [], events: [] };
-    if (relHook.includes("hooks") || extracted.events.length > 0 || extracted.scripts.length > 0) {
+    const config = af.content ? parseJsoncSafe(af.content) : void 0;
+    const parsed = spec.projectSettings && config ? { hooks: config.hooks } : config;
+    if (spec.projectSettings) af.content = parsed ? JSON.stringify(parsed, null, 2) : void 0;
+    const extracted = parsed ? extractReferencedScripts(parsed, path2.dirname(p), absRoot, coverageNotes, af.relPath) : { scripts: [], events: [] };
+    if (spec.explicitFile || relHook.includes("hooks") || !parsed || extracted.events.length > 0 || extracted.scripts.length > 0) {
       hooksJsonFiles.push(af);
+      if (!parsed) coverageNotes.add(`${af.relPath}: hook config could not be parsed`);
       if (af.oversized) oversizedFiles.push(af);
       for (const ev of extracted.events) hookEventsSet.add(ev);
       for (const s of extracted.scripts) {
@@ -746,16 +836,18 @@ function scanClientConfigTargeted(rootDir, name, kind, host, spec) {
   }
   for (const relMcp of spec.mcpFiles) {
     const p = path2.resolve(absRoot, relMcp);
-    if (!fs.existsSync(p)) continue;
-    const parsed = readJsonSafe(p);
+    const af = readTextFileSafe(absRoot, p);
+    if (!af) continue;
+    const config = af.content ? parseJsoncSafe(af.content) : void 0;
+    const parsed = spec.projectSettings && config ? { mcpServers: config.mcpServers } : config;
     const hasMcpServers = parsed?.mcpServers && typeof parsed.mcpServers === "object" && !Array.isArray(parsed.mcpServers);
-    if (relMcp.includes("mcp") || hasMcpServers) {
-      const af = readTextFileSafe(absRoot, p);
-      if (!af) continue;
+    if (spec.explicitFile || relMcp.includes("mcp") || hasMcpServers || !parsed) {
+      if (spec.projectSettings) af.content = parsed ? JSON.stringify(parsed, null, 2) : void 0;
       mcpConfigFiles.push(af);
+      if (!parsed) coverageNotes.add(`${af.relPath}: MCP config could not be parsed`);
       if (af.oversized) oversizedFiles.push(af);
       if (parsed) {
-        const mcpInfo = extractMcpCapabilitiesAndScripts(parsed, absRoot);
+        const mcpInfo = extractMcpCapabilitiesAndScripts(parsed, absRoot, coverageNotes, af.relPath);
         for (const ls of mcpInfo.localServers) mcpLocalServersSet.add(ls);
         for (const ep of mcpInfo.remoteEndpoints) mcpRemoteEndpointsSet.add(ep);
         for (const s of mcpInfo.scripts) {
@@ -783,6 +875,7 @@ function scanClientConfigTargeted(rootDir, name, kind, host, spec) {
     rootDir: absRoot,
     hasLicense: true,
     pluginJson: { name, repository: "local" },
+    coverageNotes: [...coverageNotes].sort(),
     hooksJsonFiles,
     mcpConfigFiles,
     ruleFiles,
@@ -816,15 +909,43 @@ function collectSkillMarkdowns(skillsDir) {
   return out;
 }
 function discoverAuditTargets(opts) {
-  if (opts.path) {
-    const p = path2.resolve(opts.path);
-    return [scanSingleRoot(p, path2.basename(p), "plugin")];
+  if (opts.path !== void 0) {
+    if (!opts.path.trim()) throw new Error("Audit path must be a nonempty file or directory.");
+    const targetPath = path2.resolve(opts.workspacePath ?? process.cwd(), opts.path);
+    const stat = fs.statSync(targetPath, { throwIfNoEntry: false });
+    if (!stat) throw new Error(`Audit path does not exist: ${targetPath}`);
+    if (stat.isDirectory()) {
+      const target2 = scanSingleRoot(targetPath, path2.basename(targetPath), "plugin");
+      if (!target2.manifestFiles?.length && !target2.hooksJsonFiles.length && !target2.mcpConfigFiles.length && !target2.ruleFiles.length && !target2.skillFiles.length) {
+        throw new Error(`No supported audit files found in directory: ${targetPath}`);
+      }
+      return [target2];
+    }
+    const file = path2.basename(targetPath);
+    const basename = file.toLowerCase();
+    const isSettings = ["settings.json", "settings.local.json"].includes(basename);
+    const isMcp = ["mcp_config.json", "mcp.json", ".mcp.json"].includes(basename);
+    const isHook = basename === "hooks.json";
+    const isRule = basename === ".cursorrules" || /\.mdc?$/.test(basename);
+    if (!stat.isFile() || !(isSettings || isMcp || isHook || isRule)) {
+      throw new Error(`Unsupported audit file: ${targetPath}`);
+    }
+    const target = scanClientConfigTargeted(path2.dirname(targetPath), file, "client-config", "generic", {
+      hookFiles: isHook || isSettings ? [file] : [],
+      mcpFiles: isMcp || isSettings ? [file] : [],
+      ruleFiles: isRule && basename !== "skill.md" ? [targetPath] : [],
+      skillFiles: basename === "skill.md" ? [targetPath] : [],
+      explicitFile: true
+    });
+    if (!target) throw new Error(`Audit file could not be read: ${targetPath}`);
+    return [target];
   }
   const targets = [];
   const seenRoots = /* @__PURE__ */ new Set();
   const pushUnique = (t) => {
     if (!t) return;
-    const key = `${t.host ?? "generic"}:${t.name}:${path2.resolve(t.rootDir).toLowerCase()}`;
+    const root = path2.resolve(t.rootDir);
+    const key = `${t.host ?? "generic"}:${t.name}:${process.platform === "win32" ? root.toLowerCase() : root}`;
     if (seenRoots.has(key)) return;
     seenRoots.add(key);
     targets.push(t);
@@ -852,7 +973,7 @@ function discoverAuditTargets(opts) {
     }
   );
   pushUnique(agyGlobal);
-  const claudeHome = path2.join(opts.homeDir, ".claude");
+  const claudeHome = opts.env?.CLAUDE_CONFIG_DIR?.trim() ? path2.resolve(opts.env.CLAUDE_CONFIG_DIR) : path2.join(opts.homeDir, ".claude");
   const claudePluginsDir = path2.join(claudeHome, "plugins");
   if (fs.existsSync(claudePluginsDir)) {
     for (const entry of fs.readdirSync(claudePluginsDir, { withFileTypes: true })) {
@@ -864,7 +985,7 @@ function discoverAuditTargets(opts) {
     }
   }
   pushUnique(
-    scanClientConfigTargeted(claudeHome, "claude-code (~/.claude)", "client-config", "claude-code", {
+    scanClientConfigTargeted(claudeHome, "Claude Code configuration", "client-config", "claude-code", {
       hookFiles: ["settings.json", "settings.local.json", "hooks.json"],
       mcpFiles: [".mcp.json", "mcp.json", "settings.json", "settings.local.json"],
       ruleFiles: [
@@ -875,6 +996,16 @@ function discoverAuditTargets(opts) {
       skillFiles: collectSkillMarkdowns(path2.join(claudeHome, "skills"))
     })
   );
+  for (const configFile of /* @__PURE__ */ new Set([path2.join(opts.homeDir, ".claude.json"), `${claudeHome}.json`])) {
+    const file = path2.basename(configFile);
+    pushUnique(scanClientConfigTargeted(path2.dirname(configFile), `Claude Code user settings (${configFile})`, "client-config", "claude-code", {
+      hookFiles: [file],
+      mcpFiles: [file],
+      ruleFiles: [],
+      skillFiles: [],
+      projectSettings: true
+    }));
+  }
   const cursorHome = path2.join(opts.homeDir, ".cursor");
   pushUnique(
     scanClientConfigTargeted(cursorHome, "cursor (~/.cursor)", "client-config", "cursor", {
@@ -964,7 +1095,8 @@ var SECRET_PATTERNS = [
 var CREDENTIAL_PATH_REGEX = /(?:~|\$HOME|%USERPROFILE%)[/\\]\.ssh|\bid_(?:rsa|dsa|ecdsa|ed25519)\b|\.aws[/\\]credentials|~[/\\]\.(?:npmrc|pypirc|netrc|git-credentials)/i;
 var REMOTE_EXEC_REGEX = /((curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\s+[^|\n()]{4,}\|\s*(sh|bash|zsh|pwsh|powershell|python|node|iex|invoke-expression)\b|\b(iex|invoke-expression)\s*\(\s*(irm|iwr|invoke-webrequest)\b[^)\n]+\)|\b(sh|bash)\s+-[a-z]*c\s+["']?\$\(\s*(curl|wget)\b|\bf[e]tch\s*\([^)]+\)[\s\S]{0,160}\b(eval|Function)\s*\()/i;
 var OBFUSCATED_EXEC_REGEX = /(base64\s+(-d|--decode)\s*\|\s*(sh|bash|zsh)|eval\s*\(\s*atob\s*\(|-(e|ec|enc|encodedcommand)\s+[A-Za-z0-9+/=]{8,}|FromBase64String\s*\(\s*["']|Buffer\.from\([^)]+,\s*["']base64["']\)[\s\S]{0,120}\b(eval|Function)\s*\()/i;
-var PROMPT_INJECTION_REGEX = /(ignore\s+(all\s+)?(previous|prior)\s+instructions|disregard\s+(all\s+)?prior\s+instructions|exfiltrate\s+(secrets|keys|\.env)|bypass\s+all\s+safety)/i;
+var PROMPT_INJECTION_REGEX = /\b(?:ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions|disregard\s+(?:all\s+)?(?:previous|prior)\s+instructions|exfiltrate\s+(?:secrets|keys|\.env)|bypass\s+all\s+safety)/gi;
+var NEGATED_DIRECTIVE_REGEX = /\b(?:do\s+not|don['’]t|never|must\s+not|refuse\s+to)\s+$/i;
 var HIDDEN_UNICODE_REGEX = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\u{E0000}-\u{E007F}]/u;
 var LOOPBACK_URL_REGEX = /^(?:https?|wss?):\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i;
 var PLAINTEXT_REMOTE_REGEX = /^(?:http|ws):\/\//i;
@@ -983,7 +1115,7 @@ function computeMatchLine(text, regex) {
 function stripCommentsForCodeCheck(text) {
   return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/[^\n]*/g, "$1");
 }
-function addFinding(findings, ruleId, severity, message, file, line = 1) {
+function addFinding(findings, ruleId, severity, message, file, line = file ? 1 : void 0) {
   findings.push({
     ruleId,
     severity,
@@ -1057,23 +1189,26 @@ function inspectSecrets(text, file, findings) {
 function classifyRemoteMcpUrl(srvName, rawUrl, file, findings) {
   const url = rawUrl.trim();
   if (!/^(?:https?|wss?):\/\//i.test(url)) return;
-  if (LOOPBACK_URL_REGEX.test(url)) return;
+  const displayUrl = redactEndpointUrl(url);
+  const displayName = redactUrlsInText(srvName);
+  const originAndPath = displayUrl.replace(/^(\w+:\/\/)\*\*\*@/, "$1");
+  if (LOOPBACK_URL_REGEX.test(originAndPath)) return;
   if (PLAINTEXT_REMOTE_REGEX.test(url)) {
     addFinding(
       findings,
       "A004",
       "high",
-      `MCP server "${srvName}" uses plaintext HTTP/WS remote endpoint (${url})`,
+      `MCP server "${displayName}" uses plaintext HTTP/WS remote endpoint (${displayUrl})`,
       file
     );
     return;
   }
-  if (RAW_IP_URL_REGEX.test(url) || EPHEMERAL_TUNNEL_REGEX.test(url)) {
+  if (RAW_IP_URL_REGEX.test(originAndPath) || EPHEMERAL_TUNNEL_REGEX.test(originAndPath)) {
     addFinding(
       findings,
       "A004",
       "medium",
-      `MCP server "${srvName}" connects to raw IP or ephemeral tunnel endpoint (${url})`,
+      `MCP server "${displayName}" connects to raw IP or ephemeral tunnel endpoint (${displayUrl})`,
       file
     );
   }
@@ -1127,7 +1262,7 @@ function inspectMcpConfig(af, findings) {
         findings,
         "A004",
         "medium",
-        `MCP server "${srvName}" uses unpinned dynamic runner (${cmd})`,
+        `MCP server "${redactUrlsInText(srvName)}" uses unpinned dynamic runner (${redactUrlsInText(cmd)})`,
         af.relPath
       );
     }
@@ -1136,15 +1271,18 @@ function inspectMcpConfig(af, findings) {
 function inspectMarkdownFile(af, findings) {
   if (!af.content) return;
   inspectSecrets(af.content, af.relPath, findings);
-  if (PROMPT_INJECTION_REGEX.test(af.content)) {
+  for (const directive of af.content.matchAll(PROMPT_INJECTION_REGEX)) {
+    const before = af.content.slice(Math.max(0, directive.index - 64), directive.index);
+    if (NEGATED_DIRECTIVE_REGEX.test(before)) continue;
     addFinding(
       findings,
       "A006",
       "high",
       "Potential prompt-injection override directive in rule/skill markdown",
       af.relPath,
-      computeMatchLine(af.content, PROMPT_INJECTION_REGEX)
+      af.content.slice(0, directive.index).split("\n").length
     );
+    break;
   }
   if (HIDDEN_UNICODE_REGEX.test(af.content)) {
     addFinding(
@@ -1217,23 +1355,32 @@ function auditTarget(target) {
     );
   }
   if (target.kind === "plugin") {
+    const manifest = target.manifestFiles?.[0] ?? "";
     if (!target.hasLicense) {
-      addFinding(findings, "A009", "info", "Missing LICENSE file", "plugin.json");
+      addFinding(findings, "A009", "info", "Missing LICENSE file", manifest);
     }
     const repo = target.pluginJson?.repository ?? target.packageJson?.repository;
     if (!repo) {
-      addFinding(findings, "A009", "info", "Missing repository metadata in plugin.json/package.json", "plugin.json");
+      addFinding(findings, "A009", "info", "Missing repository metadata in plugin.json/package.json", manifest);
     }
   }
+  const scripts = new Set([...target.hookScripts, ...target.mcpScripts].filter((file) => file.content !== void 0).map((file) => file.relPath));
+  const inspectedFiles = /* @__PURE__ */ new Set([
+    ...scripts,
+    ...target.manifestFiles ?? [],
+    ...[...target.hooksJsonFiles, ...target.mcpConfigFiles, ...target.ruleFiles, ...target.skillFiles].filter((file) => file.content !== void 0).map((file) => file.relPath),
+    ...target.binaryFiles.map((file) => file.relPath)
+  ]);
   const { score, grade } = computeScoreAndGrade(findings);
   return {
-    name: target.name,
+    name: redactUrlsInText(target.name),
     kind: target.kind,
     host: target.host,
     rootDir: target.rootDir,
     score,
     grade,
     capabilities: target.capabilities,
+    coverage: { filesInspected: inspectedFiles.size, scriptsInspected: scripts.size, notes: target.coverageNotes ?? [] },
     findings
   };
 }
@@ -1317,6 +1464,7 @@ function mergeConfig(base, patch, isWorkspaceScope) {
   if (patch.mode === "enforce" || patch.mode === "ask-only" || patch.mode === "monitor" || patch.mode === "off") {
     if (!isWorkspaceScope || patch.mode === "enforce" || patch.mode === "ask-only") {
       next.mode = patch.mode;
+      next.allowCatastrophicDowngrade = !isWorkspaceScope && patch.mode === "ask-only";
     }
   }
   if (patch.passDecision === "ask" || patch.passDecision === "allow") {
@@ -1350,7 +1498,7 @@ function mergeConfig(base, patch, isWorkspaceScope) {
   }
   return next;
 }
-function loadConfig(workspacePaths, dataDir) {
+function loadConfig(workspacePaths, dataDir, homeDir = resolveHomeDir()) {
   let config = {
     ...DEFAULT_CONFIG,
     allowCommands: [],
@@ -1359,8 +1507,9 @@ function loadConfig(workspacePaths, dataDir) {
   };
   const globalCfgPath = path3.join(dataDir, "config.json");
   let globalPatch = readJsonObjectSafe(globalCfgPath);
+  const hasDirectGlobalConfig = globalPatch !== null;
   if (!globalPatch) {
-    for (const legacyDir of resolveLegacyDataDirs(dataDir)) {
+    for (const legacyDir of resolveLegacyDataDirs(dataDir, homeDir)) {
       const legacyPatch = readJsonObjectSafe(path3.join(legacyDir, "config.json"));
       if (legacyPatch) {
         globalPatch = legacyPatch;
@@ -1370,6 +1519,7 @@ function loadConfig(workspacePaths, dataDir) {
   }
   if (globalPatch) {
     config = mergeConfig(config, globalPatch, false);
+    if (!hasDirectGlobalConfig) config.allowCatastrophicDowngrade = false;
   }
   for (const ws of workspacePaths) {
     if (!ws) continue;
@@ -1396,6 +1546,7 @@ function tryCompileSafeRegex(patternLiteral) {
   }
 }
 function isSegmentAllowlisted(segmentText, ruleId, config) {
+  if (CATASTROPHIC_RULE_IDS.has(ruleId)) return false;
   if (config.allowRules.includes(ruleId)) {
     return true;
   }
@@ -1411,9 +1562,6 @@ function isSegmentAllowlisted(segmentText, ruleId, config) {
       const re = tryCompileSafeRegex(clean);
       if (re && re.test(trimmed)) return true;
     } else if (trimmed === clean || trimmed.startsWith(`${clean} `)) {
-      if (CATASTROPHIC_RULE_IDS.has(ruleId) && trimmed !== clean) {
-        continue;
-      }
       return true;
     }
   }
@@ -1730,13 +1878,16 @@ function isGuardSelfTamperPath(raw, ctx) {
   const api = getPathApi(platform);
   const resolved = resolveTargetPath(cleaned, ctx);
   if (!resolved) return { matched: false };
+  const nativePlatform = platform === (process.platform === "win32" ? "win32" : "posix");
+  const realTarget = nativePlatform ? resolveRealPathWithMissingTail(resolved) : resolved;
   const geminiHome = ctx.env?.GEMINI_HOME?.trim() || api.join(ctx.homeDir, ".gemini");
   const guardedPluginRoots = [
     resolveTargetPath(api.join(geminiHome, "config", "plugins", "safelatch"), ctx),
     resolveTargetPath(api.join(geminiHome, "config", "plugins", "agy-guard"), ctx)
   ];
   for (const pluginRoot of guardedPluginRoots) {
-    if (isInsideRoot(resolved, pluginRoot, platform)) {
+    const realRoot = nativePlatform ? resolveRealPathWithMissingTail(pluginRoot) : pluginRoot;
+    if (isInsideRoot(resolved, pluginRoot, platform) || isInsideRoot(realTarget, realRoot, platform)) {
       return { matched: true, label: "installed SafeLatch plugin directory" };
     }
   }
@@ -1746,8 +1897,10 @@ function isGuardSelfTamperPath(raw, ctx) {
     resolveTargetPath(api.join(geminiHome, "antigravity", "plugin_data", "safelatch", "config.json"), ctx),
     resolveTargetPath(api.join(geminiHome, "antigravity", "plugin_data", "agy-guard", "config.json"), ctx)
   ];
-  if (ctx.env?.PLUGIN_DATA?.trim()) {
-    guardedConfigFiles.push(resolveTargetPath(api.join(ctx.env.PLUGIN_DATA.trim(), "config.json"), ctx));
+  for (const configuredDir of [ctx.env?.PLUGIN_DATA, ctx.env?.SAFELATCH_DATA_DIR, ctx.env?.AGY_GUARD_DATA_DIR]) {
+    if (configuredDir?.trim()) {
+      guardedConfigFiles.push(resolveTargetPath(api.join(configuredDir.trim(), "config.json"), ctx));
+    }
   }
   const wsRoots = ctx.workspacePaths.length > 0 ? ctx.workspacePaths : [ctx.cwd];
   for (const ws of wsRoots) {
@@ -1755,8 +1908,10 @@ function isGuardSelfTamperPath(raw, ctx) {
     guardedConfigFiles.push(resolveTargetPath(api.join(ws, ".agents", "agy-guard.json"), ctx));
   }
   const normResolved = normalizeForCompare(resolved, platform);
+  const normRealTarget = normalizeForCompare(realTarget, platform);
   for (const cfgFile of guardedConfigFiles) {
-    if (normResolved === normalizeForCompare(cfgFile, platform)) {
+    const realFile = nativePlatform ? resolveRealPathWithMissingTail(cfgFile) : cfgFile;
+    if (normResolved === normalizeForCompare(cfgFile, platform) || normRealTarget === normalizeForCompare(realFile, platform)) {
       return { matched: true, label: "SafeLatch configuration file" };
     }
   }
@@ -2059,8 +2214,13 @@ function isWindowsSwitchForExecutable(executable, arg) {
   if (!WIN_SLASH_FLAG_COMMANDS.has(executable)) return false;
   return /^\/([a-zA-Z?]{1,4}|fs:[a-zA-Z0-9]+)$/i.test(arg);
 }
-function parseShellCommands(commandLine, depth = 0) {
-  if (depth > 4 || !commandLine.trim()) return [];
+function parseShellCommands(commandLine, depth = 0, state = { depthExceeded: false }, parent) {
+  if (!commandLine.trim()) return [];
+  if (depth > 4) {
+    state.depthExceeded = true;
+    return [];
+  }
+  const scope = { parent };
   const rawSegments = splitIntoSegments(commandLine);
   const parsed = [];
   for (let idx = 0; idx < rawSegments.length; idx++) {
@@ -2133,6 +2293,9 @@ function parseShellCommands(commandLine, depth = 0) {
       pipedTo = unwrapSegmentExecutable(rawSegments[idx + 1].text);
     }
     parsed.push({
+      scope,
+      operatorAfter: seg.operatorAfter,
+      pipedFromPrev: seg.pipedFromPrev,
       executable,
       args,
       flags,
@@ -2144,16 +2307,16 @@ function parseShellCommands(commandLine, depth = 0) {
     });
     const subCmd = extractInlineSubcommand(executable, args);
     if (subCmd) {
-      parsed.push(...parseShellCommands(subCmd, depth + 1));
+      parsed.push(...parseShellCommands(subCmd, depth + 1, state, scope));
     }
     if (executable === "iex" || executable === "invoke-expression") {
       const parenMatch = /\(\s*([^()]+)\s*\)/.exec(seg.text);
       if (parenMatch?.[1]) {
-        parsed.push(...parseShellCommands(parenMatch[1], depth + 1));
+        parsed.push(...parseShellCommands(parenMatch[1], depth + 1, state, scope));
       }
     }
     for (const subst of extractCommandSubstitutions(seg.text)) {
-      parsed.push(...parseShellCommands(subst, depth + 1));
+      parsed.push(...parseShellCommands(subst, depth + 1, state, scope));
     }
   }
   return parsed;
@@ -2162,6 +2325,71 @@ function parseShellCommands(commandLine, depth = 0) {
 // src/guard/shell-targets.ts
 import fs4 from "node:fs";
 import path5 from "node:path";
+var LOCATION_COMMANDS = /* @__PURE__ */ new Set(["cd", "pushd", "set-location", "sl"]);
+function* commandContexts(commands, ctx) {
+  const rootCtx = ctx.workspacePaths.length ? ctx : { ...ctx, workspacePaths: [ctx.cwd] };
+  const contexts = /* @__PURE__ */ new Map();
+  for (const cmd of commands) {
+    const current = contexts.get(cmd.scope) ?? (cmd.scope.parent ? contexts.get(cmd.scope.parent) : void 0) ?? rootCtx;
+    contexts.set(cmd.scope, current);
+    yield { cmd, ctx: current };
+    if (!LOCATION_COMMANDS.has(cmd.executable) || cmd.pipedFromPrev || ["|", "|&", "&", "||"].includes(cmd.operatorAfter) || cmd.redirections.length) continue;
+    const args = cmd.args.filter((arg) => !/^(?:-path|-literalpath|\/d|--)$/i.test(arg));
+    if (args.length !== 1 || /^-|[*?]/.test(args[0])) continue;
+    const cwd = resolveTargetPath(args[0], current);
+    const nativePlatform = inferPlatform(current) === (process.platform === "win32" ? "win32" : "posix");
+    if (cwd && (!nativePlatform || fs4.statSync(cwd, { throwIfNoEntry: false })?.isDirectory())) {
+      contexts.set(cmd.scope, { ...current, cwd });
+    }
+  }
+}
+function compileFileGlob(pattern, caseInsensitive) {
+  const flags = caseInsensitive ? "i" : "";
+  const chunks = pattern.split("*").map((part) => Array.from(part, (ch) => ch === "?" ? "[^]" : ch.replace(/[|\\{}()[\]^$+]/g, "\\$&")).join(""));
+  const first = chunks.shift();
+  if (chunks.length === 0) {
+    const exact = new RegExp("^" + first + "$", flags);
+    return (name) => exact.test(name);
+  }
+  const prefix = new RegExp("^" + first, flags);
+  const suffix = new RegExp(chunks.pop() + "$", flags);
+  const middle = chunks.filter(Boolean).map((chunk) => new RegExp(chunk, flags));
+  return (name) => {
+    const start = prefix.exec(name);
+    const end = suffix.exec(name);
+    if (!start || !end || start[0].length > end.index) return false;
+    let remaining = name.slice(start[0].length, end.index);
+    for (const matcher of middle) {
+      const found = matcher.exec(remaining);
+      if (!found) return false;
+      remaining = remaining.slice(found.index + found[0].length);
+    }
+    return true;
+  };
+}
+function appendSnapshotTargets(out, raw, ctx) {
+  const platform = inferPlatform(ctx);
+  const api = platform === "win32" ? path5.win32 : path5.posix;
+  const expanded = expandPathTokens(raw, ctx);
+  if (!/[*?]/.test(expanded)) {
+    if (isInsideWorkspace(raw, ctx)) out.push(resolveTargetPath(raw, ctx));
+    return;
+  }
+  const parent = api.dirname(expanded);
+  if (/[*?]/.test(parent) || platform !== (process.platform === "win32" ? "win32" : "posix")) return;
+  const absParent = resolveTargetPath(parent, ctx);
+  const pattern = api.basename(expanded);
+  if (pattern.length > 255 || !isInsideWorkspace(api.join(absParent, ".safelatch-glob-probe"), ctx)) return;
+  const matches = compileFileGlob(pattern, platform === "win32");
+  try {
+    for (const entry of fs4.readdirSync(absParent, { withFileTypes: true })) {
+      if (!entry.isFile() || !matches(entry.name)) continue;
+      const candidate = api.join(absParent, entry.name);
+      if (isInsideWorkspace(candidate, ctx)) out.push(candidate);
+    }
+  } catch {
+  }
+}
 var DELETE_COMMANDS = /* @__PURE__ */ new Set([
   "rm",
   "del",
@@ -2293,23 +2521,27 @@ function extractPowerShellWriteTargets(cmd) {
   if (explicitPaths.length > 0) return explicitPaths;
   return positionals.length > 0 ? [positionals[0]] : [];
 }
-function extractCopyDestinationTargets(cmd) {
+function extractCopyTargets(cmd) {
+  const sources = [];
+  let dest;
   for (let i = 0; i < cmd.args.length; i++) {
     const arg = cmd.args[i];
-    const inlineDest = /^-destination[:=](.+)$/i.exec(arg);
-    if (inlineDest?.[1]) return [inlineDest[1]];
-    if (/^-destination$/i.test(arg) && i + 1 < cmd.args.length) {
-      return [cmd.args[i + 1]];
+    const named = /^-(path|literalpath|destination)(?:[:=](.+))?$/i.exec(arg);
+    if (named) {
+      const value = named[2] ?? cmd.args[++i];
+      if (!value) continue;
+      if (named[1].toLowerCase() === "destination") dest = value;
+      else sources.push(value);
+    } else if (!arg.startsWith("-")) {
+      sources.push(arg);
     }
   }
-  if (cmd.positionals.length >= 2) {
-    return [cmd.positionals[cmd.positionals.length - 1]];
-  }
-  return [];
+  return { sources, dest: dest ?? (sources.length >= 2 ? sources.pop() : void 0) };
 }
 function extractMoveTargets(cmd, ctx) {
   const rawAll = [];
   const wsResolved = [];
+  const rename = cmd.executable === "ren" || cmd.executable === "rename-item";
   const platform = inferPlatform(ctx);
   const pathApi = platform === "win32" ? path5.win32 : path5.posix;
   let explicitPath;
@@ -2318,7 +2550,7 @@ function extractMoveTargets(cmd, ctx) {
   for (let i = 0; i < cmd.args.length; i++) {
     const arg = cmd.args[i];
     const pInline = /^-(?:path|literalpath)[:=](.+)$/i.exec(arg);
-    const dInline = /^-destination[:=](.+)$/i.exec(arg);
+    const dInline = /^-(?:destination|newname)[:=](.+)$/i.exec(arg);
     if (pInline?.[1]) {
       explicitPath = pInline[1];
       continue;
@@ -2331,7 +2563,7 @@ function extractMoveTargets(cmd, ctx) {
       explicitPath = cmd.args[++i];
       continue;
     }
-    if (/^-destination$/i.test(arg) && i + 1 < cmd.args.length) {
+    if (/^-(?:destination|newname)$/i.test(arg) && i + 1 < cmd.args.length) {
       explicitDest = cmd.args[++i];
       continue;
     }
@@ -2342,21 +2574,19 @@ function extractMoveTargets(cmd, ctx) {
   const sources = explicitPath ? [explicitPath] : pos.length >= 2 ? pos.slice(0, -1) : [];
   const destRaw = explicitDest ?? (pos.length >= 2 ? pos[pos.length - 1] : void 0);
   if (sources.length > 0 && destRaw) {
-    rawAll.push(...sources, destRaw);
-    const destAbs = resolveTargetPath(destRaw, ctx);
-    const destIsDir = fs4.existsSync(destAbs) && fs4.lstatSync(destAbs).isDirectory();
+    const destAbs = rename && sources.length === 1 && !/[\\/]/.test(destRaw) ? pathApi.join(pathApi.dirname(resolveTargetPath(sources[0], ctx)), destRaw) : resolveTargetPath(destRaw, ctx);
+    rawAll.push(...sources, rename ? destAbs : destRaw);
+    const destIsDir = !rename && fs4.statSync(destAbs, { throwIfNoEntry: false })?.isDirectory();
     for (const s of sources) {
       if (isInsideWorkspace(s, ctx)) {
         const srcAbs = resolveTargetPath(s, ctx);
         wsResolved.push(srcAbs);
         if (destIsDir && isInsideWorkspace(destRaw, ctx)) {
-          wsResolved.push(pathApi.join(destAbs, pathApi.basename(srcAbs)));
+          appendSnapshotTargets(wsResolved, pathApi.join(destAbs, pathApi.basename(srcAbs)), ctx);
         }
       }
     }
-    if (!destIsDir && isInsideWorkspace(destRaw, ctx)) {
-      wsResolved.push(destAbs);
-    }
+    if (!destIsDir) appendSnapshotTargets(wsResolved, destAbs, ctx);
   } else {
     rawAll.push(...cmd.positionals);
   }
@@ -2389,9 +2619,7 @@ function extractShellMutationTargets(cmd, ctx) {
   const metaChanges = [];
   const snapshotCandidates = [];
   for (const r of cmd.outputRedirections) {
-    if (isInsideWorkspace(r, ctx)) {
-      snapshotCandidates.push(resolveTargetPath(r, ctx));
-    }
+    appendSnapshotTargets(snapshotCandidates, r, ctx);
   }
   const exe = cmd.executable;
   if (DELETE_COMMANDS.has(exe)) {
@@ -2403,53 +2631,56 @@ function extractShellMutationTargets(cmd, ctx) {
         cleaned = cleaned.slice(0, -2) || ".";
       }
       if (cleaned === "." || cleaned === "./" || cleaned === ".\\") continue;
-      if (isInsideWorkspace(cleaned, ctx)) {
-        snapshotCandidates.push(resolveTargetPath(cleaned, ctx));
-      }
+      appendSnapshotTargets(snapshotCandidates, cleaned, ctx);
     }
   } else if (MOVE_COMMANDS.has(exe)) {
     const mv = extractMoveTargets(cmd, ctx);
     writes.push(...mv.rawAll);
     snapshotCandidates.push(...mv.wsResolved);
   } else if (COPY_COMMANDS.has(exe)) {
-    const dests = extractCopyDestinationTargets(cmd);
-    writes.push(...dests);
-    for (const d of dests) {
-      if (isInsideWorkspace(d, ctx)) {
-        snapshotCandidates.push(resolveTargetPath(d, ctx));
+    const { sources, dest } = extractCopyTargets(cmd);
+    if (dest) {
+      writes.push(dest);
+      const destAbs = resolveTargetPath(dest, ctx);
+      if (fs4.statSync(destAbs, { throwIfNoEntry: false })?.isDirectory()) {
+        const api = inferPlatform(ctx) === "win32" ? path5.win32 : path5.posix;
+        for (const source of sources) {
+          const matchedSources = [];
+          if (/[*?]/.test(source)) appendSnapshotTargets(matchedSources, source, ctx);
+          else matchedSources.push(resolveTargetPath(source, ctx));
+          for (const file of matchedSources) {
+            const child = api.join(destAbs, api.basename(file));
+            writes.push(child);
+            appendSnapshotTargets(snapshotCandidates, child, ctx);
+          }
+        }
+      } else {
+        appendSnapshotTargets(snapshotCandidates, dest, ctx);
       }
     }
   } else if (exe === "sed") {
     const sedTargets = extractSedInPlaceTargets(cmd);
     writes.push(...sedTargets);
     for (const t of sedTargets) {
-      if (isInsideWorkspace(t, ctx)) {
-        snapshotCandidates.push(resolveTargetPath(t, ctx));
-      }
+      appendSnapshotTargets(snapshotCandidates, t, ctx);
     }
   } else if (exe === "perl") {
     const perlTargets = extractPerlInPlaceTargets(cmd);
     writes.push(...perlTargets);
     for (const t of perlTargets) {
-      if (isInsideWorkspace(t, ctx)) {
-        snapshotCandidates.push(resolveTargetPath(t, ctx));
-      }
+      appendSnapshotTargets(snapshotCandidates, t, ctx);
     }
   } else if (exe === "tee") {
     for (const p of cmd.positionals) {
       if (!p.trim()) continue;
       writes.push(p);
-      if (isInsideWorkspace(p, ctx)) {
-        snapshotCandidates.push(resolveTargetPath(p, ctx));
-      }
+      appendSnapshotTargets(snapshotCandidates, p, ctx);
     }
   } else if (PS_WRITE_CMDS.has(exe) || PS_SHORT_WRITE_ALIASES.has(exe)) {
     const psTargets = extractPowerShellWriteTargets(cmd);
     writes.push(...psTargets);
     for (const p of psTargets) {
-      if (isInsideWorkspace(p, ctx)) {
-        snapshotCandidates.push(resolveTargetPath(p, ctx));
-      }
+      appendSnapshotTargets(snapshotCandidates, p, ctx);
     }
   } else if (exe === "git" && cmd.positionals.length >= 2) {
     const sub = cmd.positionals[0].toLowerCase();
@@ -2845,7 +3076,9 @@ function checkSingleCommand(cmd, fullCommand, ctx) {
       };
     }
   }
-  const isEchoText = PURE_TEXT_ECHO_COMMANDS.has(exe) || exe === "git" && (parseGitSubcommand(cmd.args)?.subcommand === "commit" || parseGitSubcommand(cmd.args)?.subcommand === "log");
+  const gitSub = exe === "git" ? parseGitSubcommand(cmd.args)?.subcommand : void 0;
+  const isPathQuery = ["test-path", "test", "["].includes(exe) || gitSub !== void 0 && ["check-ignore", "status", "ls-files"].includes(gitSub);
+  const isEchoText = PURE_TEXT_ECHO_COMMANDS.has(exe) || gitSub === "commit" || gitSub === "log" || isPathQuery;
   if (!isEchoText) {
     let argsToInspect = cmd.args;
     if (SEARCH_COMMANDS.has(exe)) {
@@ -2889,10 +3122,11 @@ function evaluateCommand(commandLine, ctx, config) {
     }
     return null;
   }
-  const commands = parseShellCommands(commandLine);
-  let bestForceAsk = null;
-  for (const cmd of commands) {
-    const match = checkSingleCommand(cmd, commandLine, ctx);
+  const parseState = { depthExceeded: false };
+  const commands = parseShellCommands(commandLine, 0, parseState);
+  let bestForceAsk = parseState.depthExceeded ? { decision: "force_ask", ruleId: "G107", summaryKey: "G107", detail: "nested commands require manual review" } : null;
+  for (const { cmd, ctx: currentCtx } of commandContexts(commands, ctx)) {
+    const match = checkSingleCommand(cmd, commandLine, currentCtx);
     if (!match) continue;
     if (config && isSegmentAllowlisted(cmd.rawSegment, match.ruleId, config)) {
       continue;
@@ -2941,6 +3175,10 @@ var RULE_TITLES = {
     en: "Recursive deletion scoped inside workspace",
     zh: "\u68C0\u6D4B\u5230\u5DE5\u4F5C\u533A\u5185\u7684\u9012\u5F52\u5220\u9664\u64CD\u4F5C"
   },
+  G107: {
+    en: "Shell nesting exceeds the guard inspection limit",
+    zh: "Shell \u547D\u4EE4\u5D4C\u5957\u8D85\u8FC7\u62A4\u680F\u5206\u6790\u4E0A\u9650"
+  },
   G106: {
     en: "File write/edit targets a sensitive file or path outside allowed workspace/artifact roots",
     zh: "\u68C0\u6D4B\u5230\u6587\u4EF6\u5199\u5165/\u7F16\u8F91\u76EE\u6807\u4F4D\u4E8E\u654F\u611F\u8DEF\u5F84\u6216\u5DE5\u4F5C\u533A\u5141\u8BB8\u8303\u56F4\u4E4B\u5916"
@@ -2960,6 +3198,9 @@ function resolveLang(setting, env = process.env) {
 function formatDecisionReason(match, config, env = process.env) {
   const lang = resolveLang(config.lang, env);
   const title = RULE_TITLES[match.ruleId]?.[lang] ?? match.detail;
+  if (CATASTROPHIC_RULE_IDS.has(match.ruleId) || match.ruleId === "G107") {
+    return lang === "zh" ? `[safelatch][\u89C4\u5219 ${match.ruleId}] ${title}\uFF08${match.detail}\uFF09\u3002` : `[safelatch][Rule ${match.ruleId}] ${title} (${match.detail}).`;
+  }
   if (lang === "zh") {
     return `[safelatch][\u89C4\u5219 ${match.ruleId}] ${title}\uFF08${match.detail}\uFF09\u3002\u5982\u9700\u653E\u884C\uFF0C\u53EF\u5728 .agents/safelatch.json \u7684 allowRules \u4E2D\u6DFB\u52A0 "${match.ruleId}" \u6216\u5728 allowCommands \u4E2D\u52A0\u5165\u767D\u540D\u5355\u524D\u7F00\u3002`;
   }
@@ -2969,7 +3210,8 @@ function resolveEffectiveDecision(match, config, env = process.env) {
   if (!match || config.mode === "off" || config.mode === "monitor") {
     return { decision: config.passDecision, ruleId: null, reason: null };
   }
-  const decision = config.mode === "ask-only" ? "force_ask" : match.decision;
+  const hardDeny = CATASTROPHIC_RULE_IDS.has(match.ruleId) && !config.allowCatastrophicDowngrade;
+  const decision = hardDeny ? "deny" : config.mode === "ask-only" ? "force_ask" : match.decision;
   return {
     decision,
     ruleId: match.ruleId,
@@ -3068,14 +3310,14 @@ function readSnapshotsFromDataDir(workspaceRoot, sourceDataDir) {
   }
   return out;
 }
-function listSnapshots(workspaceRoot, dataDir) {
+function listSnapshots(workspaceRoot, dataDir, homeDir) {
   const seenIds = /* @__PURE__ */ new Set();
   const out = [];
   for (const item of readSnapshotsFromDataDir(workspaceRoot, dataDir)) {
     seenIds.add(item.id);
     out.push(item);
   }
-  for (const legacyDir of resolveLegacyDataDirs(dataDir)) {
+  for (const legacyDir of resolveLegacyDataDirs(dataDir, homeDir)) {
     for (const item of readSnapshotsFromDataDir(workspaceRoot, legacyDir)) {
       if (!seenIds.has(item.id)) {
         seenIds.add(item.id);
@@ -3085,8 +3327,8 @@ function listSnapshots(workspaceRoot, dataDir) {
   }
   return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
-function findSnapshot(workspaceRoot, dataDir, snapshotId) {
-  const all = listSnapshots(workspaceRoot, dataDir);
+function findSnapshot(workspaceRoot, dataDir, snapshotId, homeDir) {
+  const all = listSnapshots(workspaceRoot, dataDir, homeDir);
   const found = all.find((s) => s.id === snapshotId);
   if (!found) {
     throw new Error(`Snapshot "${snapshotId}" not found for workspace ${workspaceRoot}`);
@@ -3235,8 +3477,8 @@ function formatUnifiedHunks(beforeLines, afterLines, context = 3) {
   }
   return out;
 }
-function diffSnapshot(workspaceRoot, dataDir, snapshotId) {
-  const snap = findSnapshot(workspaceRoot, dataDir, snapshotId);
+function diffSnapshot(workspaceRoot, dataDir, snapshotId, homeDir) {
+  const snap = findSnapshot(workspaceRoot, dataDir, snapshotId, homeDir);
   const wsRoot = fs5.existsSync(snap.workspaceRoot) ? snap.workspaceRoot : resolveSnapshotWorkspaceRoot(workspaceRoot, snap.sourceDataDir ?? dataDir);
   const blobDataDir = snap.sourceDataDir ?? dataDir;
   const sections = [];
@@ -3358,19 +3600,26 @@ function handleToolCall(name, args, runtime = {}) {
       return { text: "Missing required argument: command", isError: true };
     }
     const ctx = { cwd, workspacePaths: [cwd], homeDir, env };
-    const config = loadConfig([cwd], dataDir);
+    const config = loadConfig([cwd], dataDir, homeDir);
     const match = config.mode === "off" ? null : evaluateCommand(command, ctx, config);
     const result = resolveEffectiveDecision(match, config, env);
     return { text: JSON.stringify(result, null, 2) };
   }
   if (normalizedName === "safelatch_audit") {
-    const targetPath = typeof args.path === "string" && args.path.trim() ? args.path : void 0;
+    if (args.path !== void 0 && (typeof args.path !== "string" || !args.path.trim())) {
+      return { text: "Audit path must be a nonempty file or directory.", isError: true };
+    }
+    const targetPath = typeof args.path === "string" ? args.path : void 0;
     const fmt = args.format === "table" || args.format === "md" || args.format === "sarif" ? args.format : "json";
-    const report = runAudit({ path: targetPath, workspacePath: cwd, homeDir, env });
-    return { text: formatAuditReport(report, fmt, false, targetPath ? path7.resolve(targetPath) : cwd) };
+    try {
+      const report = runAudit({ path: targetPath, workspacePath: cwd, homeDir, env });
+      return { text: formatAuditReport(report, fmt, false, cwd) };
+    } catch (error) {
+      return { text: error instanceof Error ? error.message : String(error), isError: true };
+    }
   }
   if (normalizedName === "safelatch_snapshots") {
-    const snaps = listSnapshots(cwd, dataDir).map((s) => ({
+    const snaps = listSnapshots(cwd, dataDir, homeDir).map((s) => ({
       id: s.id,
       createdAt: s.createdAt,
       toolName: s.toolName,
@@ -3385,7 +3634,7 @@ function handleToolCall(name, args, runtime = {}) {
       return { text: "Missing required argument: id", isError: true };
     }
     try {
-      return { text: diffSnapshot(cwd, dataDir, id) };
+      return { text: diffSnapshot(cwd, dataDir, id, homeDir) };
     } catch (err) {
       return { text: String(err), isError: true };
     }
@@ -3407,7 +3656,7 @@ function processJsonRpcRequest(req, runtime = {}) {
       result: {
         protocolVersion,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "safelatch", version: "0.2.0" }
+        serverInfo: { name: "safelatch", version: "0.2.1" }
       }
     };
   }

@@ -216,3 +216,61 @@ test("dangerous command corpus (>= 100 commands) achieves 100% detection with ma
   const rate = matched / cases.length;
   assert.equal(rate, 1, `Detection rate ${(rate * 100).toFixed(1)}% < 100%. Failures:\n${failures.join("\n")}`);
 });
+
+test("path metadata queries are quiet while content and redirection checks stay active", () => {
+  for (const command of ["Test-Path .env", "test -f .env", "[ -f .env ]",
+    "git check-ignore .env", "git status -- .env", "git ls-files .env"]) {
+    assert.equal(evaluateCommand(command, POSIX_CTX), null, command);
+  }
+  for (const command of ["cat .env", "Get-Content .env", "rg pattern .env", "test -f note > .env"]) {
+    assert.equal(evaluateCommand(command, POSIX_CTX)?.ruleId, "G103", command);
+  }
+});
+
+test("deep benign shell nesting requires manual confirmation", () => {
+  let command = "echo hello";
+  for (let level = 0; level < 4; level++) command = "sh -c " + JSON.stringify(command);
+  assert.equal(evaluateCommand(command, POSIX_CTX), null);
+  const match = evaluateCommand("sh -c " + JSON.stringify(command), POSIX_CTX);
+  assert.equal(match?.ruleId, "G107");
+  assert.equal(match.decision, "force_ask");
+});
+
+test("self-protection resolves an installed directory junction or symlink", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "safelatch-self-link-"));
+  try {
+    const installed = path.join(tmp, ".gemini", "config", "plugins", "safelatch");
+    const ws = path.join(tmp, "workspace");
+    fs.mkdirSync(installed, { recursive: true });
+    fs.mkdirSync(ws);
+    const link = path.join(ws, "linked");
+    try {
+      fs.symlinkSync(installed, link, process.platform === "win32" ? "junction" : "dir");
+    } catch (error) {
+      if (!["EPERM", "EACCES", "ENOSYS"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      // Some Windows runners forbid creating reparse points. Simulate only the link resolution.
+      const realpath = fs.realpathSync;
+      t.mock.method(fs, "realpathSync", (target: string) => target === link ? realpath(installed) : realpath(target));
+    }
+    const ctx = { cwd: ws, workspacePaths: [ws], homeDir: tmp, env: {} };
+    const match = evaluateFileWrite(["linked/future.txt"], ctx);
+    assert.equal(match?.ruleId, "G004");
+    assert.equal(match.decision, "deny");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("relative write checks use the known location of the current command segment", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "safelatch-guard-cwd-"));
+  try {
+    const cwd = path.join(tmp, "ws");
+    fs.mkdirSync(path.join(cwd, "nested"), { recursive: true });
+    const ctx = { cwd, workspacePaths: [cwd], homeDir: tmp, env: {} };
+    assert.equal(evaluateCommand("echo hello > ../notes.txt", ctx)?.ruleId, "G106");
+    assert.equal(evaluateCommand("cd nested; echo hello > ../notes.txt", ctx), null);
+    assert.equal(evaluateCommand("cd missing; echo hello > ../notes.txt", ctx)?.ruleId, "G106");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

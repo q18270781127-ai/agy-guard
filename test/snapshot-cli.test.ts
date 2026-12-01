@@ -49,7 +49,7 @@ test("snapshot store captures deduplicated blobs, handles existed:false, and exc
     assert.ok(snapId, "Expected snapshot ID");
     assert.equal(snapId.includes(":"), false, "Snapshot ID must be Windows-safe (no colons)");
 
-    const snaps = listSnapshots(ws, dataDir);
+    const snaps = listSnapshots(ws, dataDir, tmp);
     assert.equal(snaps.length, 1);
     const manifest = snaps[0]!;
     assert.equal(manifest.files.length, 3);
@@ -89,20 +89,20 @@ test("snapshot captures targets of rm / Remove-Item, diffs changes, and restores
     // Simulate agent modifying and creating a file
     fs.writeFileSync(path.join(ws, "docs", "note.md"), "modified line 2\n", "utf8");
 
-    const diffText = diffSnapshot(ws, dataDir, snapId);
+    const diffText = diffSnapshot(ws, dataDir, snapId, tmp);
     assert.ok(diffText.includes("-original line 1"));
     assert.ok(diffText.includes("+modified line 2"));
 
     // Dry run does not mutate workspace
-    const dry = restoreSnapshot(ws, dataDir, snapId, { dryRun: true });
+    const dry = restoreSnapshot(ws, dataDir, snapId, { dryRun: true, homeDir: tmp });
     assert.equal(dry.restored.length, 1);
     assert.equal(fs.readFileSync(path.join(ws, "docs", "note.md"), "utf8"), "modified line 2\n");
 
     // Actual restore creates pre-restore snapshot and restores original content
-    const res = restoreSnapshot(ws, dataDir, snapId, { dryRun: false });
+    const res = restoreSnapshot(ws, dataDir, snapId, { dryRun: false, homeDir: tmp });
     assert.ok(res.preRestoreSnapshotId);
     assert.equal(fs.readFileSync(path.join(ws, "docs", "note.md"), "utf8"), "original line 1\n");
-    assert.equal(listSnapshots(ws, dataDir).length, 2);
+    assert.equal(listSnapshots(ws, dataDir, tmp).length, 2);
 
     // Also verify restoring existed:false deletes newly created file
     const snapNew = capturePreToolSnapshot({
@@ -115,7 +115,7 @@ test("snapshot captures targets of rm / Remove-Item, diffs changes, and restores
     });
     assert.ok(snapNew);
     fs.writeFileSync(path.join(ws, "docs", "temp-created.txt"), "hello", "utf8");
-    restoreSnapshot(ws, dataDir, snapNew, { dryRun: false });
+    restoreSnapshot(ws, dataDir, snapNew, { dryRun: false, homeDir: tmp });
     assert.equal(fs.existsSync(path.join(ws, "docs", "temp-created.txt")), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -151,7 +151,7 @@ test("snapshot store enforces quotas and GC removes expired snapshots and orphan
     });
     assert.ok(validId);
 
-    const snaps = listSnapshots(ws, dataDir);
+    const snaps = listSnapshots(ws, dataDir, tmp);
     const snapDir = snaps[0]!.dirPath;
     const manifestPath = path.join(snapDir, "manifest.json");
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
@@ -160,7 +160,7 @@ test("snapshot store enforces quotas and GC removes expired snapshots and orphan
 
     const gc = gcSnapshots(dataDir, DEFAULT_CONFIG);
     assert.equal(gc.removedSnapshots, 1);
-    assert.equal(listSnapshots(ws, dataDir).length, 0);
+    assert.equal(listSnapshots(ws, dataDir, tmp).length, 0);
 
     // Partial quota eviction: keep newer snapshot, drop ONLY oldest snapshot
     fs.writeFileSync(path.join(ws, "f1.txt"), "A".repeat(600), "utf8");
@@ -183,7 +183,7 @@ test("snapshot store enforces quotas and GC removes expired snapshots and orphan
     });
     assert.ok(id1 && id2);
     // Backdate id1 slightly so ordering is deterministic
-    const snapsTwo = listSnapshots(ws, dataDir);
+    const snapsTwo = listSnapshots(ws, dataDir, tmp);
     const s1 = snapsTwo.find((s) => s.id === id1)!;
     const m1 = JSON.parse(fs.readFileSync(path.join(s1.dirPath, "manifest.json"), "utf8")) as Record<string, unknown>;
     m1.createdAt = new Date(Date.now() - 60_000).toISOString();
@@ -195,7 +195,7 @@ test("snapshot store enforces quotas and GC removes expired snapshots and orphan
     };
     const gcPartial = gcSnapshots(dataDir, quotaCfg);
     assert.equal(gcPartial.removedSnapshots, 1);
-    const remaining = listSnapshots(ws, dataDir);
+    const remaining = listSnapshots(ws, dataDir, tmp);
     assert.equal(remaining.length, 1);
     assert.equal(remaining[0]?.id, id2);
   } finally {
@@ -289,7 +289,7 @@ test("diffSnapshot produces compact LCS unified diff without shifting tail lines
 
     fs.writeFileSync(filePath, `${["inserted header", ...lines].join("\n")}\n`, "utf8");
 
-    const diffText = diffSnapshot(ws, dataDir, snapId);
+    const diffText = diffSnapshot(ws, dataDir, snapId, tmp);
     assert.ok(diffText.includes("@@ -1,3 +1,4 @@"), diffText);
     assert.ok(diffText.includes("+inserted header"), diffText);
     assert.equal(diffText.includes("-line 20"), false);
@@ -324,7 +324,7 @@ test("snapshot captures shell redirections, sed -i, perl -i (not -I), tee, cp, S
     assert.ok(redirId);
     fs.writeFileSync(path.join(ws, "src", "app.ts"), "hacked\n", "utf8");
     fs.writeFileSync(path.join(ws, "new-shell.txt"), "artifact\n", "utf8");
-    restoreSnapshot(ws, dataDir, redirId, { dryRun: false });
+    restoreSnapshot(ws, dataDir, redirId, { dryRun: false, homeDir: tmp });
     assert.equal(fs.readFileSync(path.join(ws, "src", "app.ts"), "utf8"), "const mode = 'prod';\n");
     assert.equal(fs.existsSync(path.join(ws, "new-shell.txt")), false);
 
@@ -341,7 +341,7 @@ test("snapshot captures shell redirections, sed -i, perl -i (not -I), tee, cp, S
       stepIdx: 21,
     });
     assert.ok(shellId);
-    const snapFiles = listSnapshots(ws, dataDir)[0]!.files.map((f) => f.rel);
+    const snapFiles = listSnapshots(ws, dataDir, tmp)[0]!.files.map((f) => f.rel);
     for (const rel of ["src/app.ts", "src/bsd.ts", "src/pl.ts", "log.txt", "copy.ts", "ps.txt"]) {
       assert.ok(snapFiles.includes(rel), `Expected ${rel} in ${snapFiles.join(", ")}`);
     }
@@ -370,7 +370,7 @@ test("snapshot captures shell redirections, sed -i, perl -i (not -I), tee, cp, S
       stepIdx: 23,
     });
     assert.ok(comboId);
-    const comboFiles = listSnapshots(ws, dataDir).find((s) => s.id === comboId)!.files.map((f) => f.rel);
+    const comboFiles = listSnapshots(ws, dataDir, tmp).find((s) => s.id === comboId)!.files.map((f) => f.rel);
     assert.ok(comboFiles.includes("src/hunk.ts"));
     assert.ok(comboFiles.includes("src/verify.ts"));
 
@@ -389,9 +389,126 @@ test("snapshot captures shell redirections, sed -i, perl -i (not -I), tee, cp, S
       stepIdx: 24,
     });
     assert.ok(isoId);
-    const isoFiles = listSnapshots(ws, dataDir).find((s) => s.id === isoId)!.files.map((f) => f.rel);
+    const isoFiles = listSnapshots(ws, dataDir, tmp).find((s) => s.id === isoId)!.files.map((f) => f.rel);
     assert.deepEqual(isoFiles, ["small.txt"]);
   } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("restore aborts before altering any target if a sibling exceeds the backup quota", () => {
+  const { tmp, ws, dataDir, ctx } = makeTempWorkspace();
+  try {
+    fs.writeFileSync(path.join(ws, "small.txt"), "before");
+    const snapId = capturePreToolSnapshot({
+      toolName: "write_file", fileTargets: ["small.txt", "new.txt"], ctx, config: DEFAULT_CONFIG, dataDir,
+    });
+    assert.ok(snapId);
+    fs.writeFileSync(path.join(ws, "small.txt"), "after");
+    fs.writeFileSync(path.join(ws, "new.txt"), "longer than limit");
+    fs.writeFileSync(path.join(dataDir, "config.json"), JSON.stringify({ snapshot: { maxFileBytes: 8 } }));
+
+    const options = { cwd: ws, homeDir: tmp, dataDir };
+    const aborted = runCli(["restore", snapId, "--yes"], options);
+    assert.equal(aborted.exitCode, 1);
+    assert.match(aborted.stderr, /incomplete backup.*--force/);
+    assert.equal(fs.readFileSync(path.join(ws, "small.txt"), "utf8"), "after");
+    assert.equal(fs.readFileSync(path.join(ws, "new.txt"), "utf8"), "longer than limit");
+
+    assert.equal(runCli(["restore", snapId, "--yes", "--force"], options).exitCode, 0);
+    assert.equal(fs.readFileSync(path.join(ws, "small.txt"), "utf8"), "before");
+    assert.equal(fs.existsSync(path.join(ws, "new.txt")), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("restore refuses to delete or replace directories that appeared after capture", () => {
+  const { tmp, ws, dataDir, ctx } = makeTempWorkspace();
+  try {
+    fs.writeFileSync(path.join(ws, "edited.txt"), "before");
+    const snapId = capturePreToolSnapshot({
+      toolName: "write_file", fileTargets: ["edited.txt", "new.txt"], ctx, config: DEFAULT_CONFIG, dataDir,
+    });
+    assert.ok(snapId);
+    fs.unlinkSync(path.join(ws, "edited.txt"));
+    for (const name of ["new.txt", "edited.txt"]) {
+      fs.mkdirSync(path.join(ws, name));
+      fs.writeFileSync(path.join(ws, name, "important.txt"), "later work");
+      assert.throws(() => restoreSnapshot(ws, dataDir, snapId, { file: name, homeDir: tmp }), /no longer a regular file/);
+      assert.equal(fs.readFileSync(path.join(ws, name, "important.txt"), "utf8"), "later work");
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("shell snapshots resolve copy children, same-directory rename, cwd changes, and matching files", () => {
+  const { tmp, ws, dataDir, ctx } = makeTempWorkspace();
+  try {
+    fs.mkdirSync(path.join(ws, "assets"));
+    fs.writeFileSync(path.join(ws, "readme.txt"), "source");
+    fs.writeFileSync(path.join(ws, "details.txt"), "source 2");
+    for (const name of ["keep.txt", "logo.svg", "demo.svg", "art.webp"]) {
+      fs.writeFileSync(path.join(ws, "assets", name), name);
+    }
+    const capture = (commandLine: string) => {
+      const id = capturePreToolSnapshot({
+        toolName: "run_command", commandLine, fileTargets: [], ctx, config: DEFAULT_CONFIG, dataDir,
+      });
+      assert.ok(id, commandLine);
+      return listSnapshots(ws, dataDir, tmp).find((snapshot) => snapshot.id === id)!.files
+        .map(({ rel, existed }) => [rel, existed]).sort();
+    };
+    assert.deepEqual(capture("Copy-Item -LiteralPath readme.txt -Destination assets"), [["assets/readme.txt", false]]);
+    assert.deepEqual(capture("cp readme.txt details.txt assets"), [["assets/details.txt", false], ["assets/readme.txt", false]]);
+    assert.deepEqual(capture("Rename-Item -Path assets/logo.svg -NewName renamed.svg"), [
+      ["assets/logo.svg", true], ["assets/renamed.svg", false],
+    ]);
+    for (const cd of ["cd assets", "pushd assets", "Set-Location -Path assets", "sl assets"]) {
+      assert.deepEqual(capture(cd + "; Set-Content -Path notes.txt -Value hello"), [["assets/notes.txt", false]]);
+    }
+    assert.deepEqual(capture("Set-Content -Path assets/????.svg -Value hello"), [
+      ["assets/demo.svg", true], ["assets/logo.svg", true],
+    ]);
+    assert.deepEqual(capture("Set-Content -Path assets/*.svg -Value hello"), [
+      ["assets/demo.svg", true], ["assets/logo.svg", true],
+    ]);
+    assert.deepEqual(capture("sh -c 'cd assets; echo hello > inner.txt'; echo hi > outer.txt"), [
+      ["assets/inner.txt", false], ["outer.txt", false],
+    ]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("restoreSnapshot cleanly overwrites read-only files on Windows and POSIX", () => {
+  const { tmp, ws, dataDir, ctx } = makeTempWorkspace();
+  const target = path.join(ws, "locked.txt");
+  try {
+    fs.writeFileSync(target, "original\n", "utf8");
+    const snapId = capturePreToolSnapshot({
+      toolName: "write_file",
+      fileTargets: ["locked.txt"],
+      ctx,
+      config: DEFAULT_CONFIG,
+      dataDir,
+      stepIdx: 30,
+    });
+    assert.ok(snapId);
+    fs.writeFileSync(target, "mutated\n", "utf8");
+    fs.chmodSync(target, 0o444);
+
+    const res = restoreSnapshot(ws, dataDir, snapId, { dryRun: false, homeDir: tmp });
+    assert.deepEqual(res.restored, ["locked.txt"]);
+    fs.chmodSync(target, 0o666);
+    assert.equal(fs.readFileSync(target, "utf8"), "original\n");
+  } finally {
+    try {
+      fs.chmodSync(target, 0o666);
+    } catch {
+      // Ignore cleanup chmod error
+    }
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

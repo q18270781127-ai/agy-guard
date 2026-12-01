@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { isAllowlisted, loadConfig, resolveDataDir } from "../src/config.js";
 import { handlePreToolUsePayload, handleSessionStartPayload } from "../src/hook/handler.js";
-import { formatDecisionReason } from "../src/i18n.js";
+import { formatDecisionReason, resolveEffectiveDecision } from "../src/i18n.js";
 import { appendLog, redactSecrets } from "../src/log.js";
 
 test("config precedence: workspace .agents/safelatch.json (and legacy agy-guard.json) overrides global dataDir/config.json", () => {
@@ -27,7 +27,7 @@ test("config precedence: workspace .agents/safelatch.json (and legacy agy-guard.
       "utf8",
     );
 
-    const cfg = loadConfig([wsDir], dataDir);
+    const cfg = loadConfig([wsDir], dataDir, tmp);
     assert.equal(cfg.mode, "enforce");
     assert.equal(cfg.passDecision, "allow");
     assert.deepEqual(cfg.allowRules, ["G105"]);
@@ -57,20 +57,20 @@ test("config precedence: workspace .agents/safelatch.json (and legacy agy-guard.
       JSON.stringify({ allowCommands: ["rm -rf tmp/"] }),
       "utf8",
     );
-    assert.deepEqual(loadConfig([legacyWs], dataDir).allowCommands, ["rm -rf tmp/"]);
+    assert.deepEqual(loadConfig([legacyWs], dataDir, tmp).allowCommands, ["rm -rf tmp/"]);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
 test("i18n formats calm bilingual messages with reason, rule ID, and override hint", () => {
-  const match = { decision: "deny" as const, ruleId: "G001", summaryKey: "G001", detail: "rm -rf /" };
+  const match = { decision: "force_ask" as const, ruleId: "G101", summaryKey: "G101", detail: "Review Git changes" };
   const enMsg = formatDecisionReason(match, { lang: "en" });
-  assert.ok(enMsg.includes("G001"));
+  assert.ok(enMsg.includes("G101"));
   assert.ok(enMsg.includes("allowRules"));
 
   const zhMsg = formatDecisionReason(match, { lang: "zh" });
-  assert.ok(zhMsg.includes("G001"));
+  assert.ok(zhMsg.includes("G101"));
   assert.ok(zhMsg.includes("规则"));
   assert.ok(zhMsg.includes("allowCommands"));
 });
@@ -136,17 +136,20 @@ test("hook handler respects enforce, ask-only, monitor, off, and fail-open", () 
     );
     assert.equal(benign.decision, "ask");
 
-    // ask-only downgrades deny -> force_ask
-    fs.writeFileSync(path.join(wsDir, ".agents", "agy-guard.json"), JSON.stringify({ mode: "ask-only" }), "utf8");
-    const downgraded = handlePreToolUsePayload(
-      {
-        cwd: wsDir,
-        workspacePaths: [wsDir],
-        toolCall: { name: "run_command", args: { CommandLine: "rm -rf /" } },
-      },
-      { dataDir, homeDir: tmp },
-    );
-    assert.equal(downgraded.decision, "force_ask");
+    const globalConfig = path.join(dataDir, "config.json");
+    const workspaceConfig = path.join(wsDir, ".agents", "agy-guard.json");
+    fs.writeFileSync(globalConfig, JSON.stringify({ mode: "ask-only" }));
+    const globalAskOnly = loadConfig([wsDir], dataDir, tmp);
+    fs.writeFileSync(workspaceConfig, JSON.stringify({ mode: "ask-only" }));
+    const workspaceAskOnly = loadConfig([wsDir], dataDir, tmp);
+    for (const ruleId of ["G001", "G002", "G003", "G004"]) {
+      const match = { decision: "deny" as const, ruleId, summaryKey: ruleId, detail: "hard rule" };
+      assert.equal(resolveEffectiveDecision(match, globalAskOnly).decision, "force_ask");
+      assert.equal(resolveEffectiveDecision(match, workspaceAskOnly).decision, "deny");
+    }
+    const gitWarning = { decision: "force_ask" as const, ruleId: "G101", summaryKey: "G101", detail: "Git warning" };
+    assert.equal(resolveEffectiveDecision(gitWarning, workspaceAskOnly).decision, "force_ask");
+    fs.unlinkSync(globalConfig);
 
     // Workspace config CANNOT weaken mode to off/monitor, passDecision to allow, or allowRules G001/G004
     fs.writeFileSync(
@@ -245,6 +248,28 @@ test("hook handler respects enforce, ask-only, monitor, off, and fail-open", () 
 
     // session-start returns {}
     assert.deepEqual(handleSessionStartPayload({ cwd: wsDir }, { dataDir, homeDir: tmp }), {});
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("snapshot failure leaves a force-ask decision and reason intact", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "safelatch-snapshot-error-"));
+  try {
+    const dataDir = path.join(tmp, "data");
+    const result = handlePreToolUsePayload({
+      cwd: tmp,
+      workspacePaths: [tmp],
+      toolCall: { name: "run_command", args: { CommandLine: "cat .env" } },
+    }, {
+      dataDir,
+      homeDir: tmp,
+      onPreWriteSnapshot() { throw new Error("simulated disk failure"); },
+    });
+    assert.equal(result.decision, "force_ask");
+    assert.match(result.reason ?? "", /G103/);
+    const logs = fs.readFileSync(path.join(dataDir, "logs", "guard.jsonl"), "utf8");
+    assert.match(logs, /"event":"SnapshotError"/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

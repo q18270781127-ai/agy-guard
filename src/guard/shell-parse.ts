@@ -1,4 +1,11 @@
+interface CommandScope {
+  parent?: CommandScope;
+}
+
 export interface ParsedCommand {
+  scope: CommandScope;
+  operatorAfter: string;
+  pipedFromPrev: boolean;
   executable: string;
   args: string[];
   flags: string[];
@@ -356,8 +363,18 @@ function isWindowsSwitchForExecutable(executable: string, arg: string): boolean 
   return /^\/([a-zA-Z?]{1,4}|fs:[a-zA-Z0-9]+)$/i.test(arg);
 }
 
-export function parseShellCommands(commandLine: string, depth = 0): ParsedCommand[] {
-  if (depth > 4 || !commandLine.trim()) return [];
+export function parseShellCommands(
+  commandLine: string,
+  depth = 0,
+  state = { depthExceeded: false },
+  parent?: CommandScope,
+): ParsedCommand[] {
+  if (!commandLine.trim()) return [];
+  if (depth > 4) {
+    state.depthExceeded = true;
+    return [];
+  }
+  const scope: CommandScope = { parent };
   const rawSegments = splitIntoSegments(commandLine);
   const parsed: ParsedCommand[] = [];
 
@@ -439,6 +456,9 @@ export function parseShellCommands(commandLine: string, depth = 0): ParsedComman
     }
 
     parsed.push({
+      scope,
+      operatorAfter: seg.operatorAfter,
+      pipedFromPrev: seg.pipedFromPrev,
       executable,
       args,
       flags,
@@ -451,18 +471,18 @@ export function parseShellCommands(commandLine: string, depth = 0): ParsedComman
 
     const subCmd = extractInlineSubcommand(executable, args);
     if (subCmd) {
-      parsed.push(...parseShellCommands(subCmd, depth + 1));
+      parsed.push(...parseShellCommands(subCmd, depth + 1, state, scope));
     }
 
     if (executable === "iex" || executable === "invoke-expression") {
       const parenMatch = /\(\s*([^()]+)\s*\)/.exec(seg.text);
       if (parenMatch?.[1]) {
-        parsed.push(...parseShellCommands(parenMatch[1], depth + 1));
+        parsed.push(...parseShellCommands(parenMatch[1], depth + 1, state, scope));
       }
     }
 
     for (const subst of extractCommandSubstitutions(seg.text)) {
-      parsed.push(...parseShellCommands(subst, depth + 1));
+      parsed.push(...parseShellCommands(subst, depth + 1, state, scope));
     }
   }
 

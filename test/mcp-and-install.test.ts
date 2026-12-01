@@ -16,7 +16,7 @@ test("MCP exposes exact 4 read-only safelatch tools (no restore) + legacy aliase
   }) as { result: { protocolVersion: string; serverInfo: { name: string; version: string } } };
   assert.equal(initResp.result.protocolVersion, "2025-03-26");
   assert.equal(initResp.result.serverInfo.name, "safelatch");
-  assert.equal(initResp.result.serverInfo.version, "0.2.0");
+  assert.equal(initResp.result.serverInfo.version, "0.2.1");
 
   const listResp = processJsonRpcRequest({
     jsonrpc: "2.0",
@@ -121,6 +121,7 @@ test("plugin manifests comply with Antigravity strict validation requirements", 
     suggestedPrompts?: string[];
   };
   assert.equal(plugin.$schema, "https://antigravity.google/schemas/v1/plugin.json");
+  assert.equal(plugin.displayName, "SafeLatch");
   assert.match(plugin.name, /^[a-z0-9]+(-[a-z0-9]+)*$/);
   assert.equal(/^(Antigravity|Gemini|Claude|Cursor)/i.test(plugin.displayName), false);
   assert.equal(/(Plugin|MCP)$/i.test(plugin.displayName), false);
@@ -128,11 +129,13 @@ test("plugin manifests comply with Antigravity strict validation requirements", 
   assert.equal(plugin.suggestedPrompts?.length, 3);
 
   const mcpCfg = JSON.parse(fs.readFileSync(path.join(root, "mcp_config.json"), "utf8")) as {
-    mcpServers: { guard: { env?: Record<string, string>; tools: Record<string, unknown> } };
+    mcpServers: { guard: { env?: Record<string, string>; tools: Record<string, { eager: boolean }> } };
   };
   assert.equal(mcpCfg.mcpServers.guard.env?.PLUGIN_ROOT, undefined);
   assert.equal(mcpCfg.mcpServers.guard.env?.PLUGIN_DATA, undefined);
-  assert.ok("safelatch_audit" in mcpCfg.mcpServers.guard.tools);
+  const tools = mcpCfg.mcpServers.guard.tools;
+  assert.deepEqual(Object.keys(tools).sort(), ["safelatch_audit", "safelatch_check", "safelatch_diff", "safelatch_snapshots"]);
+  assert.ok(Object.values(tools).every((tool) => tool.eager === false));
 
   const hooksCfg = JSON.parse(fs.readFileSync(path.join(root, "hooks.json"), "utf8")) as {
     safelatch: { SessionStart: Array<{ command: string }>; PreToolUse: Array<{ hooks: Array<{ command: string }> }> };
@@ -152,6 +155,7 @@ test("scripts/install.mjs preserves UTF-8 BOM config.json and refuses to clobber
     fs.writeFileSync(configPath, `\uFEFF${JSON.stringify({ theme: "dark", plugins: { other: { enabled: true } } })}`, "utf8");
     const okInstall = spawnSync(process.execPath, [installer, "install", "--target", targetDir, "--config", configPath], {
       encoding: "utf8",
+      env: { ...process.env, HOME: tmp, USERPROFILE: tmp },
     });
     assert.equal(okInstall.status, 0, okInstall.stderr);
     const merged = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
@@ -166,6 +170,7 @@ test("scripts/install.mjs preserves UTF-8 BOM config.json and refuses to clobber
     fs.writeFileSync(configPath, "{ broken json", "utf8");
     const failInstall = spawnSync(process.execPath, [installer, "install", "--target", targetDir, "--config", configPath], {
       encoding: "utf8",
+      env: { ...process.env, HOME: tmp, USERPROFILE: tmp },
     });
     assert.notEqual(failInstall.status, 0);
     assert.equal(fs.readFileSync(configPath, "utf8"), "{ broken json");
@@ -188,6 +193,7 @@ test("installer cleanly installs, migrates legacy agy-guard, reports status, and
 
     const inst = spawnSync(process.execPath, [installer, "install", "--target", targetDir, "--config", configPath], {
       encoding: "utf8",
+      env: { ...process.env, HOME: tmp, USERPROFILE: tmp },
     });
     assert.equal(inst.status, 0, inst.stderr);
     assert.equal(fs.existsSync(path.join(targetDir, "plugin.json")), true);
@@ -204,12 +210,14 @@ test("installer cleanly installs, migrates legacy agy-guard, reports status, and
 
     const st = spawnSync(process.execPath, [installer, "status", "--target", targetDir, "--config", configPath], {
       encoding: "utf8",
+      env: { ...process.env, HOME: tmp, USERPROFILE: tmp },
     });
     assert.equal(st.status, 0);
     assert.ok(st.stdout.includes('"installed": true'));
 
     const uninst = spawnSync(process.execPath, [installer, "uninstall", "--target", targetDir, "--config", configPath], {
       encoding: "utf8",
+      env: { ...process.env, HOME: tmp, USERPROFILE: tmp },
     });
     assert.equal(uninst.status, 0, uninst.stderr);
     assert.equal(fs.existsSync(targetDir), false);
@@ -229,5 +237,19 @@ test("installer cleanly installs, migrates legacy agy-guard, reports status, and
     assert.equal(fs.existsSync(path.join(cliConfigDir, "plugins", "safelatch")), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("audit tool returns an MCP error for missing or invalid paths", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "safelatch-mcp-invalid-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const runtime = { cwd: tmp, homeDir: tmp, dataDir: tmp, env: {} };
+  for (const invalid of ["missing", "", 123]) {
+    const response = processJsonRpcRequest({
+      jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "safelatch_audit", arguments: { path: invalid } },
+    }, runtime) as { result: { isError: boolean; content: Array<{ text: string }> } };
+    assert.equal(response.result.isError, true);
+    assert.match(response.result.content[0]!.text, /Audit path/);
   }
 });

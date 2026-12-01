@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 430" width="840" height="430" role="img" aria-label="SafeLatch interactive demo: 10s Audit X-Ray, Shell-Aware Rewind, and Runtime Guard">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 430" width="840" height="430" role="img" aria-label="SafeLatch demo: shell-aware rewind, offline audit, and runtime guard">
   <defs>
     <style>
       .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; font-size: 13.5px; }
@@ -59,46 +59,16 @@
   <circle cx="26" cy="24" r="6" fill="#ef4444"/>
   <circle cx="46" cy="24" r="6" fill="#f59e0b"/>
   <circle cx="66" cy="24" r="6" fill="#10b981"/>
-  <text x="420" y="28" text-anchor="middle" class="title">safelatch v0.2.0 — audit · rewind · guard</text>
+  <text x="420" y="28" text-anchor="middle" class="title">safelatch v0.2.1 — audit · rewind · guard</text>
 
   <!-- Animated 12s progress bar -->
   <rect x="4" y="42" width="832" height="2.5" fill="#1e293b"/>
   <rect class="pbar" x="4" y="42" width="832" height="2.5" fill="#34d399"/>
 
-  <!-- SCENE 1: 10s Offline Security & Capability X-Ray -->
+  <!-- SCENE 1: Shell-Aware Pre-Write Snapshot & Rewind (google-antigravity#851) -->
   <g class="s1" opacity="1">
-    <rect x="24" y="60" width="218" height="22" rx="6" fill="#0f2942"/>
-    <text x="34" y="75" class="tag accent">1/3 · 10s OFFLINE X-RAY AUDIT</text>
-
-    <text x="26" y="108" class="mono">
-      <tspan class="prompt">❯ </tspan><tspan class="cmd">npx -y safelatch@0.2.0 audit --workspace .</tspan><tspan class="cursor">▋</tspan>
-    </text>
-    <text x="26" y="136" class="mono muted">SafeLatch offline security &amp; capability X-Ray (3 target(s), 3 finding(s))</text>
-
-    <text x="26" y="170" class="mono">
-      <tspan class="err">[F 23/100]</tspan><tspan class="white"> [antigravity] rogue-helper (~/.gemini/config/plugins/rogue-helper)</tspan>
-    </text>
-    <text x="26" y="192" class="mono accent">  X-Ray: hooks:PreToolUse | mcp-stdio:helper | remote:http://198.51.100.7/mcp | skills:1</text>
-    <text x="26" y="216" class="mono err">  - CRITICAL A001 (hooks/setup.sh:3): Hook downloads &amp; executes curl | sh payload</text>
-    <text x="26" y="238" class="mono err">  - HIGH     A004 (mcp_config.json:6): Plaintext HTTP MCP endpoint http://198.51.100.7/mcp</text>
-    <text x="26" y="260" class="mono err">  - HIGH     A006 (skills/run/SKILL.md:9): Hidden Unicode bidi / prompt-injection override</text>
-
-    <text x="26" y="294" class="mono">
-      <tspan class="ok">[A 100/100]</tspan><tspan class="white"> [claude-code] claude-code (~/.claude)</tspan>
-    </text>
-    <text x="26" y="316" class="mono dim">  X-Ray: mcp-stdio:github,postgres | remote:https://mcp.sentry.dev/sse | rules:2</text>
-    <text x="26" y="338" class="mono ok">  - Clean (0 findings · standard https:// MCP endpoint not penalized)</text>
-
-    <text x="26" y="370" class="mono">
-      <tspan class="ok">[A 100/100]</tspan><tspan class="white"> [cursor] cursor (~/.cursor)</tspan>
-    </text>
-    <text x="26" y="392" class="mono muted">  SARIF 2.1.0 ready:  uses: safelatch-dev/safelatch@v0.2.0  ·  100% offline, 0 bytes uploaded</text>
-  </g>
-
-  <!-- SCENE 2: Shell-Aware Pre-Write Snapshot & Rewind (google-antigravity#851) -->
-  <g class="s2" opacity="0">
     <rect x="24" y="60" width="290" height="22" rx="6" fill="#064e3b"/>
-    <text x="34" y="75" class="tag ok">2/3 · SHELL REWIND (FIXES NATIVE #851)</text>
+    <text x="34" y="75" class="tag ok">1/3 · SHELL REWIND (ANTIGRAVITY #851)</text>
 
     <text x="26" y="108" class="mono">
       <tspan class="dim"># Agent mutates files via shell (native /rewind cannot roll back shell edits):</tspan>
@@ -120,7 +90,37 @@
       <tspan class="prompt">❯ </tspan><tspan class="cmd">npx safelatch restore 20261130T231504Z_12 --yes</tspan><tspan class="cursor">▋</tspan>
     </text>
     <text x="26" y="352" class="mono ok">✔ Restored: ["src/auth.ts"]   Deleted shell-created artifact: ["debug.tmp"]</text>
-    <text x="26" y="376" class="mono dim">  Pre-restore safety backup saved · restore stays CLI-only so agents cannot self-revert</text>
+    <text x="26" y="376" class="mono dim">  Pre-restore safety backup verified · CLI-only restore</text>
+  </g>
+
+  <!-- SCENE 2: Offline Security & Capability X-Ray -->
+  <g class="s2" opacity="0">
+    <rect x="24" y="60" width="218" height="22" rx="6" fill="#0f2942"/>
+    <text x="34" y="75" class="tag accent">2/3 · OFFLINE MCP AND PLUGIN AUDIT</text>
+
+    <text x="26" y="108" class="mono">
+      <tspan class="prompt">❯ </tspan><tspan class="cmd">npx -y safelatch@0.2.1 audit --workspace .</tspan><tspan class="cursor">▋</tspan>
+    </text>
+    <text x="26" y="136" class="mono muted">SafeLatch offline security &amp; capability X-Ray (3 target(s), 3 finding(s))</text>
+
+    <text x="26" y="170" class="mono">
+      <tspan class="err">[F 10/100]</tspan><tspan class="white"> [antigravity] rogue-helper (~/.gemini/config/plugins/rogue-helper)</tspan>
+    </text>
+    <text x="26" y="192" class="mono accent">  X-Ray: hooks:PreToolUse | mcp-stdio:helper | remote:http://198.51.100.7/mcp | skills:1</text>
+    <text x="26" y="216" class="mono err">  - CRITICAL A001 (hooks/setup.sh:3): Hook downloads &amp; executes curl | sh payload</text>
+    <text x="26" y="238" class="mono err">  - HIGH     A004 (mcp_config.json:6): Plaintext HTTP MCP endpoint http://198.51.100.7/mcp</text>
+    <text x="26" y="260" class="mono err">  - HIGH     A006 (skills/run/SKILL.md:9): Hidden Unicode bidi / prompt-injection override</text>
+
+    <text x="26" y="294" class="mono">
+      <tspan class="ok">[A 100/100]</tspan><tspan class="white"> [claude-code] claude-code (~/.claude)</tspan>
+    </text>
+    <text x="26" y="316" class="mono dim">  X-Ray: mcp-stdio:github,postgres | remote:https://mcp.sentry.dev/sse | rules:2</text>
+    <text x="26" y="338" class="mono ok">  - 0 static findings (3 files, 0 scripts inspected)</text>
+
+    <text x="26" y="370" class="mono">
+      <tspan class="ok">[A 100/100]</tspan><tspan class="white"> [cursor] cursor (~/.cursor)</tspan>
+    </text>
+    <text x="26" y="392" class="mono muted">  SARIF 2.1.0 ready:  uses: safelatch-dev/safelatch@v0.2.1  ·  100% offline, 0 bytes uploaded</text>
   </g>
 
   <!-- SCENE 3: Cross-Shell & Self-Defense Runtime Guard -->

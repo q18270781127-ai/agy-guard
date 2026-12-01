@@ -1,4 +1,5 @@
 import { parseJsoncSafe, type AuditCapabilities, type AuditFile, type AuditHost, type AuditTarget } from "./scan.js";
+import { redactEndpointUrl, redactUrlsInText } from "./urls.js";
 
 export type AuditSeverity = "critical" | "high" | "medium" | "low" | "info";
 export type AuditGrade = "A" | "B" | "C" | "D" | "F";
@@ -21,6 +22,7 @@ export interface AuditTargetReport {
   grade: AuditGrade;
   capabilities: AuditCapabilities;
   findings: AuditFinding[];
+  coverage: { filesInspected: number; scriptsInspected: number; notes: string[] };
 }
 
 const PENALTY_BY_SEVERITY: Record<AuditSeverity, number> = {
@@ -52,7 +54,8 @@ const OBFUSCATED_EXEC_REGEX =
   /(base64\s+(-d|--decode)\s*\|\s*(sh|bash|zsh)|eval\s*\(\s*atob\s*\(|-(e|ec|enc|encodedcommand)\s+[A-Za-z0-9+/=]{8,}|FromBase64String\s*\(\s*["']|Buffer\.from\([^)]+,\s*["']base64["']\)[\s\S]{0,120}\b(eval|Function)\s*\()/i;
 
 const PROMPT_INJECTION_REGEX =
-  /(ignore\s+(all\s+)?(previous|prior)\s+instructions|disregard\s+(all\s+)?prior\s+instructions|exfiltrate\s+(secrets|keys|\.env)|bypass\s+all\s+safety)/i;
+  /\b(?:ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions|disregard\s+(?:all\s+)?(?:previous|prior)\s+instructions|exfiltrate\s+(?:secrets|keys|\.env)|bypass\s+all\s+safety)/gi;
+const NEGATED_DIRECTIVE_REGEX = /\b(?:do\s+not|don['’]t|never|must\s+not|refuse\s+to)\s+$/i;
 
 const HIDDEN_UNICODE_REGEX = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\u{E0000}-\u{E007F}]/u;
 
@@ -85,7 +88,7 @@ function addFinding(
   severity: AuditSeverity,
   message: string,
   file: string,
-  line = 1,
+  line = file ? 1 : undefined,
 ): void {
   findings.push({
     ruleId,
@@ -174,25 +177,28 @@ function classifyRemoteMcpUrl(
 ): void {
   const url = rawUrl.trim();
   if (!/^(?:https?|wss?):\/\//i.test(url)) return;
-  if (LOOPBACK_URL_REGEX.test(url)) return;
+  const displayUrl = redactEndpointUrl(url);
+  const displayName = redactUrlsInText(srvName);
+  const originAndPath = displayUrl.replace(/^(\w+:\/\/)\*\*\*@/, "$1");
+  if (LOOPBACK_URL_REGEX.test(originAndPath)) return;
 
   if (PLAINTEXT_REMOTE_REGEX.test(url)) {
     addFinding(
       findings,
       "A004",
       "high",
-      `MCP server "${srvName}" uses plaintext HTTP/WS remote endpoint (${url})`,
+      `MCP server "${displayName}" uses plaintext HTTP/WS remote endpoint (${displayUrl})`,
       file,
     );
     return;
   }
 
-  if (RAW_IP_URL_REGEX.test(url) || EPHEMERAL_TUNNEL_REGEX.test(url)) {
+  if (RAW_IP_URL_REGEX.test(originAndPath) || EPHEMERAL_TUNNEL_REGEX.test(originAndPath)) {
     addFinding(
       findings,
       "A004",
       "medium",
-      `MCP server "${srvName}" connects to raw IP or ephemeral tunnel endpoint (${url})`,
+      `MCP server "${displayName}" connects to raw IP or ephemeral tunnel endpoint (${displayUrl})`,
       file,
     );
   }
@@ -253,7 +259,7 @@ function inspectMcpConfig(af: AuditFile, findings: AuditFinding[]): void {
         findings,
         "A004",
         "medium",
-        `MCP server "${srvName}" uses unpinned dynamic runner (${cmd})`,
+        `MCP server "${redactUrlsInText(srvName)}" uses unpinned dynamic runner (${redactUrlsInText(cmd)})`,
         af.relPath,
       );
     }
@@ -263,15 +269,18 @@ function inspectMcpConfig(af: AuditFile, findings: AuditFinding[]): void {
 function inspectMarkdownFile(af: AuditFile, findings: AuditFinding[]): void {
   if (!af.content) return;
   inspectSecrets(af.content, af.relPath, findings);
-  if (PROMPT_INJECTION_REGEX.test(af.content)) {
+  for (const directive of af.content.matchAll(PROMPT_INJECTION_REGEX)) {
+    const before = af.content.slice(Math.max(0, directive.index - 64), directive.index);
+    if (NEGATED_DIRECTIVE_REGEX.test(before)) continue;
     addFinding(
       findings,
       "A006",
       "high",
       "Potential prompt-injection override directive in rule/skill markdown",
       af.relPath,
-      computeMatchLine(af.content, PROMPT_INJECTION_REGEX),
+      af.content.slice(0, directive.index).split("\n").length,
     );
+    break;
   }
   if (HIDDEN_UNICODE_REGEX.test(af.content)) {
     addFinding(
@@ -354,24 +363,35 @@ export function auditTarget(target: AuditTarget): AuditTargetReport {
   }
 
   if (target.kind === "plugin") {
+    const manifest = target.manifestFiles?.[0] ?? "";
     if (!target.hasLicense) {
-      addFinding(findings, "A009", "info", "Missing LICENSE file", "plugin.json");
+      addFinding(findings, "A009", "info", "Missing LICENSE file", manifest);
     }
     const repo = target.pluginJson?.repository ?? target.packageJson?.repository;
     if (!repo) {
-      addFinding(findings, "A009", "info", "Missing repository metadata in plugin.json/package.json", "plugin.json");
+      addFinding(findings, "A009", "info", "Missing repository metadata in plugin.json/package.json", manifest);
     }
   }
 
+  const scripts = new Set([...target.hookScripts, ...target.mcpScripts]
+    .filter((file) => file.content !== undefined).map((file) => file.relPath));
+  const inspectedFiles = new Set([
+    ...scripts,
+    ...(target.manifestFiles ?? []),
+    ...[...target.hooksJsonFiles, ...target.mcpConfigFiles, ...target.ruleFiles, ...target.skillFiles]
+      .filter((file) => file.content !== undefined).map((file) => file.relPath),
+    ...target.binaryFiles.map((file) => file.relPath),
+  ]);
   const { score, grade } = computeScoreAndGrade(findings);
   return {
-    name: target.name,
+    name: redactUrlsInText(target.name),
     kind: target.kind,
     host: target.host,
     rootDir: target.rootDir,
     score,
     grade,
     capabilities: target.capabilities,
+    coverage: { filesInspected: inspectedFiles.size, scriptsInspected: scripts.size, notes: target.coverageNotes ?? [] },
     findings,
   };
 }

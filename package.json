@@ -1,6 +1,6 @@
 {
   "name": "safelatch",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "mcpName": "io.github.safelatch-dev/safelatch",
   "description": "Offline AI agent plugin, MCP & skill security/capability auditor (Antigravity, Claude Code, Cursor) + shell-aware pre-write snapshot rewind + PreToolUse runtime guard. Zero runtime dependencies.",
   "type": "module",

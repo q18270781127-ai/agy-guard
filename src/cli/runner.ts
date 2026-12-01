@@ -30,15 +30,16 @@ function getFlagValue(args: string[], flag: string): string | undefined {
 
 function formatHelp(): string {
   return [
-    "safelatch 0.2.0 — Offline AI agent security X-Ray, shell-aware rewind, and PreToolUse guard",
+    "safelatch 0.2.1 — Offline AI agent security X-Ray, shell-aware rewind, and PreToolUse guard",
     "",
     "Usage:",
-    "  safelatch audit [--path <dir>] [--workspace <dir>] [--json|--md|--sarif] [--fail-on <severity>]",
+    "  safelatch audit [--path <file-or-dir>] [--workspace <dir>] [--json|--md|--sarif] [--fail-on <severity>]",
     "                                               Offline security & capability X-Ray audit",
+    "                  [--out-sarif <new-file>] [--out-md <new-file>]",
     "  safelatch snapshots [--workspace <dir>] [--json]",
     "                                               List pre-write & shell-mutation snapshots",
     "  safelatch diff <id> [--workspace <dir>]      Show diff between snapshot and workspace",
-    "  safelatch restore <id> [--file <rel>] [--dry-run] [--yes]",
+    "  safelatch restore <id> [--file <rel>] [--dry-run] [--yes] [--force]",
     "                                               Restore files from a snapshot",
     "  safelatch check <command> [--json]           Dry-run evaluate a shell command",
     "  safelatch install [--config <dir>] [--target <dir>] [--skip-enable]",
@@ -61,15 +62,15 @@ export function runCli(argv: string[], opts: CliOptions = {}): CliResult {
     return { exitCode: 0, stdout: `${formatHelp()}\n`, stderr: "" };
   }
   if (cmd === "-v" || cmd === "--version") {
-    return { exitCode: 0, stdout: "0.2.0\n", stderr: "" };
+    return { exitCode: 0, stdout: "0.2.1\n", stderr: "" };
   }
 
   const rest = argv.slice(1);
   const jsonMode = rest.includes("--json");
 
   if (cmd === "status") {
-    const config = loadConfig([cwd], dataDir);
-    const out = { version: "0.2.0", cwd, dataDir, config };
+    const config = loadConfig([cwd], dataDir, homeDir);
+    const out = { version: "0.2.1", cwd, dataDir, config };
     return { exitCode: 0, stdout: `${JSON.stringify(out, null, 2)}\n`, stderr: "" };
   }
 
@@ -95,7 +96,7 @@ export function runCli(argv: string[], opts: CliOptions = {}): CliResult {
       return { exitCode: 1, stdout: "", stderr: "Usage: safelatch check <command> [--json]\n" };
     }
     const ctx: PathContext = { cwd, workspacePaths: [cwd], homeDir, env };
-    const config = loadConfig([cwd], dataDir);
+    const config = loadConfig([cwd], dataDir, homeDir);
     const match = config.mode === "off" ? null : evaluateCommand(commandLine, ctx, config);
     const result = resolveEffectiveDecision(match, config, env);
     const flagged = result.ruleId !== null;
@@ -110,7 +111,7 @@ export function runCli(argv: string[], opts: CliOptions = {}): CliResult {
 
   if (cmd === "snapshots") {
     const ws = path.resolve(getFlagValue(rest, "--workspace") ?? cwd);
-    const snaps = listSnapshots(ws, dataDir);
+    const snaps = listSnapshots(ws, dataDir, homeDir);
     if (jsonMode) {
       return { exitCode: 0, stdout: `${JSON.stringify(snaps, null, 2)}\n`, stderr: "" };
     }
@@ -131,7 +132,7 @@ export function runCli(argv: string[], opts: CliOptions = {}): CliResult {
     }
     const ws = path.resolve(wsFlagVal ?? cwd);
     try {
-      const diff = diffSnapshot(ws, dataDir, id);
+      const diff = diffSnapshot(ws, dataDir, id, homeDir);
       return { exitCode: 0, stdout: `${diff}\n`, stderr: "" };
     } catch (err) {
       return { exitCode: 1, stdout: "", stderr: `${String(err)}\n` };
@@ -157,7 +158,7 @@ export function runCli(argv: string[], opts: CliOptions = {}): CliResult {
     const ws = path.resolve(getFlagValue(rest, "--workspace") ?? cwd);
     const file = getFlagValue(rest, "--file");
     try {
-      const res = restoreSnapshot(ws, dataDir, id, { file, dryRun });
+      const res = restoreSnapshot(ws, dataDir, id, { file, dryRun, force: rest.includes("--force"), homeDir });
       return { exitCode: 0, stdout: `${JSON.stringify(res, null, 2)}\n`, stderr: "" };
     } catch (err) {
       return { exitCode: 1, stdout: "", stderr: `${String(err)}\n` };

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { AuditSeverity, AuditTargetReport } from "./rules.js";
 
 const SEVERITY_RANK: Record<AuditSeverity, number> = {
@@ -94,24 +95,27 @@ function formatCapabilitySummary(t: AuditTargetReport): string {
   return parts.length > 0 ? parts.join(" | ") : "none";
 }
 
+function staticFindingSummary(target: AuditTargetReport): string {
+  const { filesInspected, scriptsInspected } = target.coverage;
+  return `0 static findings (${filesInspected} files, ${scriptsInspected} scripts inspected)`;
+}
+
 function sarifLevel(sev: AuditSeverity): "error" | "warning" | "note" {
   if (sev === "critical" || sev === "high") return "error";
   if (sev === "medium") return "warning";
   return "note";
 }
 
-function toSafeSarifUri(target: AuditTargetReport, relFile: string, workspaceRoot?: string): string {
-  const cleanFile = relFile.replace(/\\/g, "/").replace(/^\/+/, "").replace(/^[a-zA-Z]:\/+/, "");
-  if (workspaceRoot) {
-    const abs = path.resolve(target.rootDir, cleanFile);
-    const rel = path.relative(path.resolve(workspaceRoot), abs).replace(/\\/g, "/");
-    if (rel && rel !== ".." && !rel.startsWith("../") && !path.isAbsolute(rel)) {
-      return rel;
-    }
+function toSarifLocation(target: AuditTargetReport, relFile: string, workspaceRoot?: string) {
+  const abs = path.resolve(target.rootDir, relFile);
+  const rel = path.relative(workspaceRoot ?? target.rootDir, abs);
+  if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
+    return { uri: pathToFileURL(abs).href };
   }
-  const safeTarget = target.name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "target";
-  const candidate = cleanFile || "plugin.json";
-  return target.name && candidate.includes("/") ? candidate : `${safeTarget}/${candidate}`;
+  return {
+    uri: rel.split(path.sep).map(encodeURIComponent).join("/"),
+    uriBaseId: "%SRCROOT%",
+  };
 }
 
 export function formatAuditSarif(report: AuditSummaryReport, workspaceRoot?: string): string {
@@ -138,29 +142,21 @@ export function formatAuditSarif(report: AuditSummaryReport, workspaceRoot?: str
         });
       }
 
-      const uri = toSafeSarifUri(target, finding.file, workspaceRoot);
-      const displayPath = path.join(target.rootDir, finding.file).replace(/\\/g, "/");
-
       results.push({
         ruleId: finding.ruleId,
         level: sarifLevel(finding.severity),
         message: {
           text: `[${target.name}] ${finding.message}`,
         },
-        locations: [
-          {
+        ...(finding.file ? {
+          locations: [{
             physicalLocation: {
-              artifactLocation: {
-                uri,
-                uriBaseId: "%SRCROOT%",
-                description: { text: displayPath },
-              },
-              region: {
-                startLine: Math.max(1, finding.line ?? 1),
-              },
+              artifactLocation: toSarifLocation(target, finding.file, workspaceRoot),
+              ...(finding.line ? { region: { startLine: finding.line } } : {}),
             },
-          },
-        ],
+          }],
+        } : {}),
+        ...(target.coverage.notes.length ? { properties: { coverageNotes: target.coverage.notes } } : {}),
       });
     }
   }
@@ -173,12 +169,20 @@ export function formatAuditSarif(report: AuditSummaryReport, workspaceRoot?: str
         tool: {
           driver: {
             name: "SafeLatch",
-            semanticVersion: "0.2.0",
+            semanticVersion: "0.2.1",
             informationUri: "https://github.com/safelatch-dev/safelatch",
             rules: [...rulesById.values()],
           },
         },
         results,
+        ...(workspaceRoot ? {
+          originalUriBaseIds: {
+            "%SRCROOT%": { uri: pathToFileURL(path.resolve(workspaceRoot) + path.sep).href },
+          },
+        } : {}),
+        properties: {
+          coverage: report.targets.map((target) => ({ target: target.name, ...target.coverage })),
+        },
       },
     ],
   };
@@ -214,10 +218,11 @@ export function formatAuditReport(
       );
     }
     for (const t of report.targets) {
-      if (t.findings.length === 0) continue;
-      lines.push("", `## ${t.name} (${t.grade}, ${t.score}/100)`);
+      lines.push("", `## ${escapeMdCell(t.name)} (${t.grade}, ${t.score}/100)`);
+      if (!t.findings.length) lines.push(`- ${staticFindingSummary(t)}`);
+      for (const note of t.coverage.notes) lines.push(`- Coverage: ${escapeMdCell(note)}`);
       for (const f of t.findings) {
-        lines.push(`- **[${f.severity.toUpperCase()}] ${f.ruleId}** (${f.file}): ${f.message}`);
+        lines.push(`- **[${f.severity.toUpperCase()}] ${f.ruleId}** ${f.file ? `(${escapeMdCell(f.file)}) ` : ""}${escapeMdCell(f.message)}`);
       }
     }
     return `${lines.join("\n")}\n`;
@@ -237,13 +242,14 @@ export function formatAuditReport(
     const hostTag = t.host ? `[${t.host}] ` : "";
     lines.push(`${gradeBadge} ${hostTag}${t.name} (${t.rootDir})`);
     lines.push(`  X-Ray: ${formatCapabilitySummary(t)}`);
+    for (const note of t.coverage.notes) lines.push(`  - Coverage: ${note}`);
     if (t.findings.length === 0) {
-      lines.push("  - Clean (0 findings)");
+      lines.push(`  - ${staticFindingSummary(t)}`);
     } else {
       for (const f of t.findings) {
         const sevCode = f.severity === "critical" || f.severity === "high" ? "31" : f.severity === "medium" ? "33" : "36";
         const sevLabel = colorize(f.severity.toUpperCase(), sevCode, useColor);
-        lines.push(`  - ${sevLabel} ${f.ruleId} (${f.file}): ${f.message}`);
+        lines.push(`  - ${sevLabel} ${f.ruleId}${f.file ? ` (${f.file})` : ""}: ${f.message}`);
       }
     }
   }

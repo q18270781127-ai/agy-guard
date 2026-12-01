@@ -111,24 +111,31 @@ export function handleToolCall(
       return { text: "Missing required argument: command", isError: true };
     }
     const ctx: PathContext = { cwd, workspacePaths: [cwd], homeDir, env };
-    const config = loadConfig([cwd], dataDir);
+    const config = loadConfig([cwd], dataDir, homeDir);
     const match = config.mode === "off" ? null : evaluateCommand(command, ctx, config);
     const result = resolveEffectiveDecision(match, config, env);
     return { text: JSON.stringify(result, null, 2) };
   }
 
   if (normalizedName === "safelatch_audit") {
-    const targetPath = typeof args.path === "string" && args.path.trim() ? args.path : undefined;
+    if (args.path !== undefined && (typeof args.path !== "string" || !args.path.trim())) {
+      return { text: "Audit path must be a nonempty file or directory.", isError: true };
+    }
+    const targetPath = typeof args.path === "string" ? args.path : undefined;
     const fmt =
       args.format === "table" || args.format === "md" || args.format === "sarif"
         ? args.format
         : "json";
-    const report = runAudit({ path: targetPath, workspacePath: cwd, homeDir, env });
-    return { text: formatAuditReport(report, fmt, false, targetPath ? path.resolve(targetPath) : cwd) };
+    try {
+      const report = runAudit({ path: targetPath, workspacePath: cwd, homeDir, env });
+      return { text: formatAuditReport(report, fmt, false, cwd) };
+    } catch (error) {
+      return { text: error instanceof Error ? error.message : String(error), isError: true };
+    }
   }
 
   if (normalizedName === "safelatch_snapshots") {
-    const snaps = listSnapshots(cwd, dataDir).map((s) => ({
+    const snaps = listSnapshots(cwd, dataDir, homeDir).map((s) => ({
       id: s.id,
       createdAt: s.createdAt,
       toolName: s.toolName,
@@ -144,7 +151,7 @@ export function handleToolCall(
       return { text: "Missing required argument: id", isError: true };
     }
     try {
-      return { text: diffSnapshot(cwd, dataDir, id) };
+      return { text: diffSnapshot(cwd, dataDir, id, homeDir) };
     } catch (err) {
       return { text: String(err), isError: true };
     }
@@ -176,7 +183,7 @@ export function processJsonRpcRequest(
       result: {
         protocolVersion,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "safelatch", version: "0.2.0" },
+        serverInfo: { name: "safelatch", version: "0.2.1" },
       },
     };
   }

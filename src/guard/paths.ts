@@ -405,13 +405,16 @@ export function isGuardSelfTamperPath(raw: string, ctx: PathContext): SensitiveP
   const resolved = resolveTargetPath(cleaned, ctx);
   if (!resolved) return { matched: false };
 
+  const nativePlatform = platform === (process.platform === "win32" ? "win32" : "posix");
+  const realTarget = nativePlatform ? resolveRealPathWithMissingTail(resolved) : resolved;
   const geminiHome = ctx.env?.GEMINI_HOME?.trim() || api.join(ctx.homeDir, ".gemini");
   const guardedPluginRoots = [
     resolveTargetPath(api.join(geminiHome, "config", "plugins", "safelatch"), ctx),
     resolveTargetPath(api.join(geminiHome, "config", "plugins", "agy-guard"), ctx),
   ];
   for (const pluginRoot of guardedPluginRoots) {
-    if (isInsideRoot(resolved, pluginRoot, platform)) {
+    const realRoot = nativePlatform ? resolveRealPathWithMissingTail(pluginRoot) : pluginRoot;
+    if (isInsideRoot(resolved, pluginRoot, platform) || isInsideRoot(realTarget, realRoot, platform)) {
       return { matched: true, label: "installed SafeLatch plugin directory" };
     }
   }
@@ -422,8 +425,10 @@ export function isGuardSelfTamperPath(raw: string, ctx: PathContext): SensitiveP
     resolveTargetPath(api.join(geminiHome, "antigravity", "plugin_data", "safelatch", "config.json"), ctx),
     resolveTargetPath(api.join(geminiHome, "antigravity", "plugin_data", "agy-guard", "config.json"), ctx),
   ];
-  if (ctx.env?.PLUGIN_DATA?.trim()) {
-    guardedConfigFiles.push(resolveTargetPath(api.join(ctx.env.PLUGIN_DATA.trim(), "config.json"), ctx));
+  for (const configuredDir of [ctx.env?.PLUGIN_DATA, ctx.env?.SAFELATCH_DATA_DIR, ctx.env?.AGY_GUARD_DATA_DIR]) {
+    if (configuredDir?.trim()) {
+      guardedConfigFiles.push(resolveTargetPath(api.join(configuredDir.trim(), "config.json"), ctx));
+    }
   }
 
   const wsRoots = ctx.workspacePaths.length > 0 ? ctx.workspacePaths : [ctx.cwd];
@@ -433,8 +438,11 @@ export function isGuardSelfTamperPath(raw: string, ctx: PathContext): SensitiveP
   }
 
   const normResolved = normalizeForCompare(resolved, platform);
+  const normRealTarget = normalizeForCompare(realTarget, platform);
   for (const cfgFile of guardedConfigFiles) {
-    if (normResolved === normalizeForCompare(cfgFile, platform)) {
+    const realFile = nativePlatform ? resolveRealPathWithMissingTail(cfgFile) : cfgFile;
+    if (normResolved === normalizeForCompare(cfgFile, platform) ||
+        normRealTarget === normalizeForCompare(realFile, platform)) {
       return { matched: true, label: "SafeLatch configuration file" };
     }
   }

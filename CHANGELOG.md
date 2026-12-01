@@ -2,6 +2,15 @@
 
 All notable changes to `SafeLatch` (`safelatch`, formerly `agy-guard`) will be documented in this file.
 
+## [0.2.1] - 2026-12-01
+
+- Keep hard guard decisions across workspace modes and snapshot failures. Confirm commands that exceed the parser's depth limit, resolve protected symlink targets, and reduce prompts for path metadata queries.
+- Verify the safety backup before restoring existing files. Refuse file-to-directory conflicts by default and add an explicit `--force` option.
+- Track precise copy, rename, directory-change, and single-level wildcard snapshot targets.
+- Reject unsupported or missing audit targets, report static coverage, redact MCP URL credentials, and discover Claude Code user configuration.
+- Refine defensive-language and binary findings. Emit multiple report formats from one CI scan, preserve repository-relative SARIF paths, and allow distinct upload categories.
+- Load MCP tools on demand and lead the demo with shell rewind.
+
 ## [0.2.0] - 2026-11-30
 
 ### Changed & Rebranded

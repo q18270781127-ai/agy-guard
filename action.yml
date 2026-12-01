@@ -17,6 +17,10 @@ inputs:
     description: "Upload generated SARIF 2.1.0 file to GitHub Code Scanning (requires security-events: write)."
     required: false
     default: "false"
+  sarif-category:
+    description: "Code Scanning category. Use distinct categories when scanning multiple targets."
+    required: false
+    default: "safelatch"
   node-version:
     description: "Node.js version to use."
     required: false
@@ -56,13 +60,20 @@ runs:
           npm --prefix "$ACTION_PATH" run build
         fi
 
-        SARIF_OUT="${RUNNER_TEMP:-/tmp}/safelatch-audit.sarif"
-        JSON_OUT="${RUNNER_TEMP:-/tmp}/safelatch-audit.json"
+        REPORT_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/safelatch.XXXXXX")
+        SARIF_OUT="$REPORT_DIR/audit.sarif"
+        JSON_OUT="$REPORT_DIR/audit.json"
+        MD_OUT="$REPORT_DIR/audit.md"
 
-        node "$CLI" audit --path "$INPUT_PATH" --sarif > "$SARIF_OUT"
-        node "$CLI" audit --path "$INPUT_PATH" --json > "$JSON_OUT"
+        AUDIT_EXIT=0
+        node "$CLI" audit --path "$INPUT_PATH" --workspace "${GITHUB_WORKSPACE:-$PWD}" \
+          --json --out-sarif "$SARIF_OUT" --out-md "$MD_OUT" --fail-on "$INPUT_FAIL_ON" \
+          > "$JSON_OUT" || AUDIT_EXIT=$?
+        if [ "$AUDIT_EXIT" -ne 0 ] && [ "$AUDIT_EXIT" -ne 2 ]; then
+          exit "$AUDIT_EXIT"
+        fi
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-          node "$CLI" audit --path "$INPUT_PATH" --md >> "$GITHUB_STEP_SUMMARY"
+          cat "$MD_OUT" >> "$GITHUB_STEP_SUMMARY"
         fi
 
         METRICS=$(node -e '
@@ -84,13 +95,11 @@ runs:
         echo "score=$MIN_SCORE" >> "$GITHUB_OUTPUT"
         echo "grade=$MIN_GRADE" >> "$GITHUB_OUTPUT"
 
-        if [ "$INPUT_FAIL_ON" != "none" ] && [ -n "$INPUT_FAIL_ON" ]; then
-          node "$CLI" audit --path "$INPUT_PATH" --fail-on "$INPUT_FAIL_ON"
-        fi
+        exit "$AUDIT_EXIT"
 
     - name: Upload SARIF to GitHub Code Scanning
       if: ${{ always() && inputs.upload-sarif == 'true' && steps.run-audit.outputs.sarif_file != '' }}
       uses: github/codeql-action/upload-sarif@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3
       with:
         sarif_file: ${{ steps.run-audit.outputs.sarif_file }}
-        category: "safelatch"
+        category: ${{ inputs.sarif-category }}

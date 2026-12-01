@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { resolveLegacyDataDirs, type GuardConfig } from "../config.js";
+import { loadConfig, resolveLegacyDataDirs, type GuardConfig } from "../config.js";
 import {
   inferPlatform,
   isInsideWorkspace,
@@ -10,7 +10,7 @@ import {
   type PathContext,
 } from "../guard/paths.js";
 import { parseShellCommands } from "../guard/shell-parse.js";
-import { extractShellMutationTargets } from "../guard/shell-targets.js";
+import { commandContexts, extractShellMutationTargets } from "../guard/shell-targets.js";
 import { appendLog } from "../log.js";
 
 const EXCLUDED_DIRS = new Set([".git", "node_modules", "dist", "build", ".venv", ".test-dist"]);
@@ -85,18 +85,35 @@ function toPosixRel(wsRoot: string, absPath: string): string {
   return path.relative(wsRoot, absPath).replace(/\\/g, "/");
 }
 
-function writeFileAtomic(destPath: string, data: Buffer | string): void {
+function writeFileAtomic(
+  destPath: string,
+  data: Buffer | string,
+  opts: { mode?: number; requireAtomic?: boolean } = {},
+): void {
   fs.mkdirSync(path.dirname(destPath), { recursive: true });
   const tmpPath = `${destPath}.tmp.${process.pid}.${crypto.randomBytes(3).toString("hex")}`;
-  fs.writeFileSync(tmpPath, data);
+  const fd = fs.openSync(tmpPath, "wx");
   try {
-    fs.renameSync(tmpPath, destPath);
-  } catch {
     try {
-      fs.copyFileSync(tmpPath, destPath);
+      fs.writeFileSync(fd, data);
     } finally {
-      fs.rmSync(tmpPath, { force: true });
+      fs.closeSync(fd);
     }
+    try {
+      const existing = fs.lstatSync(destPath);
+      if (existing.isFile()) fs.chmodSync(destPath, 0o666);
+    } catch {
+      // Target does not exist or cannot be stat'd
+    }
+    try {
+      fs.renameSync(tmpPath, destPath);
+    } catch (error) {
+      if (opts.requireAtomic) throw error;
+      fs.copyFileSync(tmpPath, destPath);
+    }
+    if (opts.mode !== undefined) fs.chmodSync(destPath, opts.mode);
+  } finally {
+    fs.rmSync(tmpPath, { force: true });
   }
 }
 
@@ -157,8 +174,8 @@ function extractCommandTargets(commandLine: string, ctx: PathContext): string[] 
   const cmds = parseShellCommands(commandLine);
   const targets: string[] = [];
 
-  for (const cmd of cmds) {
-    const extracted = extractShellMutationTargets(cmd, ctx);
+  for (const { cmd, ctx: currentCtx } of commandContexts(cmds, ctx)) {
+    const extracted = extractShellMutationTargets(cmd, currentCtx);
     targets.push(...extracted.snapshotCandidates);
   }
   return targets;
@@ -176,7 +193,8 @@ function collectFilesFromTarget(
   let lstat: fs.Stats | null = null;
   try {
     lstat = fs.lstatSync(absTarget);
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     const rel = toPosixRel(wsRoot, absTarget);
     if (rel && !rel.startsWith("..")) {
       collected.set(rel, { absPath: absTarget, existed: false, size: 0 });
@@ -421,7 +439,7 @@ function readSnapshotsFromDataDir(workspaceRoot: string, sourceDataDir: string):
   return out;
 }
 
-export function listSnapshots(workspaceRoot: string, dataDir: string): SnapshotSummary[] {
+export function listSnapshots(workspaceRoot: string, dataDir: string, homeDir?: string): SnapshotSummary[] {
   const seenIds = new Set<string>();
   const out: SnapshotSummary[] = [];
 
@@ -429,7 +447,7 @@ export function listSnapshots(workspaceRoot: string, dataDir: string): SnapshotS
     seenIds.add(item.id);
     out.push(item);
   }
-  for (const legacyDir of resolveLegacyDataDirs(dataDir)) {
+  for (const legacyDir of resolveLegacyDataDirs(dataDir, homeDir)) {
     for (const item of readSnapshotsFromDataDir(workspaceRoot, legacyDir)) {
       if (!seenIds.has(item.id)) {
         seenIds.add(item.id);
@@ -440,8 +458,8 @@ export function listSnapshots(workspaceRoot: string, dataDir: string): SnapshotS
   return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-function findSnapshot(workspaceRoot: string, dataDir: string, snapshotId: string): SnapshotSummary {
-  const all = listSnapshots(workspaceRoot, dataDir);
+function findSnapshot(workspaceRoot: string, dataDir: string, snapshotId: string, homeDir?: string): SnapshotSummary {
+  const all = listSnapshots(workspaceRoot, dataDir, homeDir);
   const found = all.find((s) => s.id === snapshotId);
   if (!found) {
     throw new Error(`Snapshot "${snapshotId}" not found for workspace ${workspaceRoot}`);
@@ -612,8 +630,8 @@ function formatUnifiedHunks(beforeLines: string[], afterLines: string[], context
   return out;
 }
 
-export function diffSnapshot(workspaceRoot: string, dataDir: string, snapshotId: string): string {
-  const snap = findSnapshot(workspaceRoot, dataDir, snapshotId);
+export function diffSnapshot(workspaceRoot: string, dataDir: string, snapshotId: string, homeDir?: string): string {
+  const snap = findSnapshot(workspaceRoot, dataDir, snapshotId, homeDir);
   const wsRoot = fs.existsSync(snap.workspaceRoot)
     ? snap.workspaceRoot
     : resolveSnapshotWorkspaceRoot(workspaceRoot, snap.sourceDataDir ?? dataDir);
@@ -670,14 +688,23 @@ export function diffSnapshot(workspaceRoot: string, dataDir: string, snapshotId:
   return sections.length > 0 ? sections.join("\n") : "No differences between snapshot and current workspace.";
 }
 
+function readRestoreTarget(target: string): fs.Stats | undefined {
+  try {
+    return fs.lstatSync(target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 export function restoreSnapshot(
   workspaceRoot: string,
   dataDir: string,
   snapshotId: string,
-  opts: { file?: string; dryRun?: boolean } = {},
+  opts: { file?: string; dryRun?: boolean; force?: boolean; homeDir?: string } = {},
 ): RestoreResult {
   const requestedRoot = path.resolve(workspaceRoot);
-  const snap = findSnapshot(requestedRoot, dataDir, snapshotId);
+  const snap = findSnapshot(requestedRoot, dataDir, snapshotId, opts.homeDir);
   const wsRoot = fs.existsSync(snap.workspaceRoot)
     ? snap.workspaceRoot
     : resolveSnapshotWorkspaceRoot(requestedRoot, snap.sourceDataDir ?? dataDir);
@@ -694,82 +721,83 @@ export function restoreSnapshot(
   const deleted: string[] = [];
   const skipped: string[] = [];
 
-  if (selected.length === 0) {
-    return { snapshotId, restored, deleted, skipped, dryRun: Boolean(opts.dryRun) };
+  const plan: Array<{ rel: string; target: string; blob?: string; current?: fs.Stats }> = [];
+  for (const entry of selected) {
+    const target = isSafeRelativeChild(wsRoot, entry.rel, true);
+    const blob = entry.existed && entry.sha256 && /^[0-9a-f]{64}$/.test(entry.sha256)
+      ? getBlobPath(blobDataDir, entry.sha256)
+      : undefined;
+    if (!target || (entry.existed && (!blob || !fs.existsSync(blob)))) {
+      skipped.push(entry.rel);
+      continue;
+    }
+    const current = readRestoreTarget(target);
+    if (current?.isSymbolicLink() || (!entry.existed && !current)) {
+      skipped.push(entry.rel);
+      continue;
+    }
+    if (current && !current.isFile() && !opts.force) {
+      throw new Error(`Restore stopped before changing files: "${entry.rel}" is no longer a regular file. Inspect it before using --force.`);
+    }
+    plan.push({ rel: entry.rel, target, blob, current });
   }
 
   let preRestoreSnapshotId: string | undefined;
-  if (!opts.dryRun) {
-    preRestoreSnapshotId = capturePreToolSnapshot({
-      toolName: "safelatch-restore",
-      fileTargets: selected.map((f) => path.resolve(wsRoot, f.rel)),
-      ctx: { cwd: wsRoot, workspacePaths: [wsRoot], homeDir: wsRoot },
-      config: {
-        mode: "enforce",
-        passDecision: "ask",
-        lang: "auto",
-        allowCommands: [],
-        allowRules: [],
-        snapshot: {
-          enabled: true,
-          maxFileBytes: 50 * 1024 * 1024,
-          maxSnapshotBytes: 200 * 1024 * 1024,
-          maxTotalBytes: 2 * 1024 * 1024 * 1024,
-          retentionDays: 7,
-        },
-      },
-      dataDir,
-      stepIdx: 0,
-    });
+  if (!opts.dryRun && plan.some((item) => item.current)) {
+    const config = loadConfig([wsRoot], dataDir, opts.homeDir);
+    try {
+      preRestoreSnapshotId = capturePreToolSnapshot({
+        toolName: "safelatch-restore",
+        fileTargets: plan.filter((item) => item.current).map((item) => item.target),
+        ctx: { cwd: wsRoot, workspacePaths: [wsRoot], homeDir: wsRoot },
+        config: { ...config, snapshot: { ...config.snapshot, enabled: true } },
+        dataDir,
+        stepIdx: 0,
+      });
+      const backup = preRestoreSnapshotId && readSnapshotsFromDataDir(wsRoot, dataDir)
+        .find((item) => item.id === preRestoreSnapshotId);
+      const entries = new Map(backup ? backup.files.map((file) => [file.rel, file]) : []);
+      for (const { rel, target, current } of plan) {
+        if (!current || opts.force) continue;
+        const saved = entries.get(toPosixRel(wsRoot, target));
+        const after = readRestoreTarget(target);
+        if (!saved?.existed || !saved.sha256 || saved.size !== current.size ||
+            !after?.isFile() || after.ino !== current.ino || after.dev !== current.dev ||
+            after.size !== current.size || after.mtimeMs !== current.mtimeMs ||
+            after.ctimeMs !== current.ctimeMs ||
+            crypto.createHash("sha256").update(fs.readFileSync(target)).digest("hex") !== saved.sha256 ||
+            crypto.createHash("sha256").update(fs.readFileSync(getBlobPath(dataDir, saved.sha256))).digest("hex") !== saved.sha256) {
+          throw new Error(`incomplete backup for "${rel}"`);
+        }
+      }
+    } catch (error) {
+      if (!opts.force) {
+        throw new Error(`Restore stopped before changing files: ${String(error)}. Check snapshot quotas or inspect the targets before using --force.`);
+      }
+    }
   }
 
-  for (const entry of selected) {
-    const absTarget = isSafeRelativeChild(wsRoot, entry.rel, true);
-    if (!absTarget) {
-      skipped.push(entry.rel);
-      continue;
-    }
+  for (const { rel, blob } of plan) {
+    if (blob && !fs.existsSync(blob)) throw new Error(`Restore source is no longer available: "${rel}"`);
+  }
 
-    if (!entry.existed) {
-      if (fs.existsSync(absTarget)) {
-        if (!opts.dryRun) {
-          fs.rmSync(absTarget, { recursive: true, force: true });
-        }
-        deleted.push(entry.rel);
-      } else {
-        skipped.push(entry.rel);
-      }
-      continue;
-    }
-
-    if (!entry.sha256) {
-      skipped.push(entry.rel);
-      continue;
-    }
-
-    const blobPath = getBlobPath(blobDataDir, entry.sha256);
-    if (!fs.existsSync(blobPath)) {
-      skipped.push(entry.rel);
-      continue;
-    }
-
+  for (const { rel, target, blob, current } of plan) {
     if (!opts.dryRun) {
-      fs.mkdirSync(path.dirname(absTarget), { recursive: true });
-      try {
-        const lst = fs.lstatSync(absTarget);
-        if (lst.isSymbolicLink()) {
-          fs.unlinkSync(absTarget);
-        } else if (lst.isDirectory()) {
-          fs.rmSync(absTarget, { recursive: true, force: true });
-        } else {
-          fs.chmodSync(absTarget, 0o666);
-        }
-      } catch {
-        // Target does not exist yet
+      const bytes = blob ? fs.readFileSync(blob) : undefined;
+      if (!isSafeRelativeChild(wsRoot, rel, true)) throw new Error(`Restore target changed: "${rel}"`);
+      const now = readRestoreTarget(target);
+      if (now?.isSymbolicLink() || (!opts.force &&
+          (now?.ino !== current?.ino || now?.dev !== current?.dev ||
+           now?.ctimeMs !== current?.ctimeMs || now?.size !== current?.size))) {
+        throw new Error(`Restore target changed: "${rel}"`);
       }
-      fs.copyFileSync(blobPath, absTarget);
+      if (!blob || now?.isDirectory()) fs.rmSync(target, { recursive: Boolean(opts.force), force: true });
+      if (bytes) {
+        writeFileAtomic(target, bytes, { mode: now?.isFile() ? now.mode & 0o777 : undefined, requireAtomic: true });
+      }
     }
-    restored.push(entry.rel);
+    if (blob) restored.push(rel);
+    else deleted.push(rel);
   }
 
   return {

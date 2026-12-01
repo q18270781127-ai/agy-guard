@@ -88,3 +88,30 @@ test("all GitHub Actions workflows and composite action.yml pin uses: to 40-char
     assert.ok(count > 0, `Expected at least one uses: reference in ${rel}`);
   }
 });
+
+test("composite action scans once in a unique report directory and forwards the category", async () => {
+  const action = await fs.readFile(path.join(ROOT_DIR, "action.yml"), "utf8");
+  assert.equal([...action.matchAll(/node "\$CLI" audit/g)].length, 1);
+  assert.match(action, /mktemp -d/);
+  assert.match(action, /--out-sarif "\$SARIF_OUT" --out-md "\$MD_OUT" --fail-on/);
+  assert.match(action, /category: \$\{\{ inputs\.sarif-category \}\}/);
+});
+
+test("release versions, readme scope, and initial demo frame stay in sync", async () => {
+  const read = (file: string) => fs.readFile(path.join(ROOT_DIR, file), "utf8");
+  for (const file of ["package.json", "plugin.json", "server.json", "package-lock.json"]) {
+    assert.equal(JSON.parse(await read(file)).version, "0.2.1", file);
+  }
+  for (const file of ["README.md", "README.zh-CN.md"]) {
+    const readme = await read(file);
+    const opening = readme.slice(0, readme.indexOf("## "));
+    assert.match(opening, /Claude Code \/ Cursor/);
+    assert.match(opening, /COMPARISONS\.md#2-safelatch-vs-kenryu42cc-safety-net/);
+    assert.match(readme, /GitHub Code Security/);
+    assert.doesNotMatch(readme, /0\.2\.0|Human-Only/);
+  }
+  const demo = await read("assets/demo.svg");
+  assert.match(demo, /class="s1" opacity="1"[\s\S]*?1\/3 · SHELL REWIND/);
+  assert.match(demo, /class="s2" opacity="0"[\s\S]*?\[F 10\/100\]/);
+  assert.match(demo, /prefers-reduced-motion: reduce[\s\S]*?\.s1 \{ animation: none; opacity: 1/);
+});

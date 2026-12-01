@@ -1,7 +1,83 @@
 import fs from "node:fs";
 import path from "node:path";
-import { inferPlatform, isInsideWorkspace, resolveTargetPath, type PathContext } from "./paths.js";
+import { expandPathTokens, inferPlatform, isInsideWorkspace, resolveTargetPath, type PathContext } from "./paths.js";
 import type { ParsedCommand } from "./shell-parse.js";
+
+const LOCATION_COMMANDS = new Set(["cd", "pushd", "set-location", "sl"]);
+
+export function* commandContexts(commands: ParsedCommand[], ctx: PathContext) {
+  const rootCtx = ctx.workspacePaths.length ? ctx : { ...ctx, workspacePaths: [ctx.cwd] };
+  const contexts = new Map<ParsedCommand["scope"], PathContext>();
+  for (const cmd of commands) {
+    const current = contexts.get(cmd.scope) ??
+      (cmd.scope.parent ? contexts.get(cmd.scope.parent) : undefined) ?? rootCtx;
+    contexts.set(cmd.scope, current);
+    yield { cmd, ctx: current };
+    if (!LOCATION_COMMANDS.has(cmd.executable) || cmd.pipedFromPrev ||
+        ["|", "|&", "&", "||"].includes(cmd.operatorAfter) || cmd.redirections.length) continue;
+
+    const args = cmd.args.filter((arg) => !/^(?:-path|-literalpath|\/d|--)$/i.test(arg));
+    if (args.length !== 1 || /^-|[*?]/.test(args[0]!)) continue;
+    const cwd = resolveTargetPath(args[0]!, current);
+    const nativePlatform = inferPlatform(current) === (process.platform === "win32" ? "win32" : "posix");
+    if (cwd && (!nativePlatform || fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory())) {
+      contexts.set(cmd.scope, { ...current, cwd });
+    }
+  }
+}
+
+function compileFileGlob(pattern: string, caseInsensitive: boolean): (name: string) => boolean {
+  const flags = caseInsensitive ? "i" : "";
+  const chunks = pattern.split("*").map((part) => Array.from(part, (ch) =>
+    ch === "?" ? "[^]" : ch.replace(/[|\\{}()[\]^$+]/g, "\\$&")).join(""));
+  const first = chunks.shift()!;
+  if (chunks.length === 0) {
+    const exact = new RegExp("^" + first + "$", flags);
+    return (name) => exact.test(name);
+  }
+  const prefix = new RegExp("^" + first, flags);
+  const suffix = new RegExp(chunks.pop()! + "$", flags);
+  // Match fixed-width chunks in order, avoiding backtracking across multiple stars.
+  const middle = chunks.filter(Boolean).map((chunk) => new RegExp(chunk, flags));
+  return (name) => {
+    const start = prefix.exec(name);
+    const end = suffix.exec(name);
+    if (!start || !end || start[0].length > end.index) return false;
+    let remaining = name.slice(start[0].length, end.index);
+    for (const matcher of middle) {
+      const found = matcher.exec(remaining);
+      if (!found) return false;
+      remaining = remaining.slice(found.index + found[0].length);
+    }
+    return true;
+  };
+}
+
+function appendSnapshotTargets(out: string[], raw: string, ctx: PathContext): void {
+  const platform = inferPlatform(ctx);
+  const api = platform === "win32" ? path.win32 : path.posix;
+  const expanded = expandPathTokens(raw, ctx);
+  if (!/[*?]/.test(expanded)) {
+    if (isInsideWorkspace(raw, ctx)) out.push(resolveTargetPath(raw, ctx));
+    return;
+  }
+
+  const parent = api.dirname(expanded);
+  if (/[*?]/.test(parent) || platform !== (process.platform === "win32" ? "win32" : "posix")) return;
+  const absParent = resolveTargetPath(parent, ctx);
+  const pattern = api.basename(expanded);
+  if (pattern.length > 255 || !isInsideWorkspace(api.join(absParent, ".safelatch-glob-probe"), ctx)) return;
+  const matches = compileFileGlob(pattern, platform === "win32");
+  try {
+    for (const entry of fs.readdirSync(absParent, { withFileTypes: true })) {
+      if (!entry.isFile() || !matches(entry.name)) continue;
+      const candidate = api.join(absParent, entry.name);
+      if (isInsideWorkspace(candidate, ctx)) out.push(candidate);
+    }
+  } catch {
+    // An unreadable or missing directory has no safely enumerable file targets.
+  }
+}
 
 export const DELETE_COMMANDS = new Set([
   "rm",
@@ -166,24 +242,28 @@ function extractPowerShellWriteTargets(cmd: ParsedCommand): string[] {
   return positionals.length > 0 ? [positionals[0]!] : [];
 }
 
-function extractCopyDestinationTargets(cmd: ParsedCommand): string[] {
+function extractCopyTargets(cmd: ParsedCommand): { sources: string[]; dest?: string } {
+  const sources: string[] = [];
+  let dest: string | undefined;
   for (let i = 0; i < cmd.args.length; i++) {
     const arg = cmd.args[i]!;
-    const inlineDest = /^-destination[:=](.+)$/i.exec(arg);
-    if (inlineDest?.[1]) return [inlineDest[1]];
-    if (/^-destination$/i.test(arg) && i + 1 < cmd.args.length) {
-      return [cmd.args[i + 1]!];
+    const named = /^-(path|literalpath|destination)(?:[:=](.+))?$/i.exec(arg);
+    if (named) {
+      const value = named[2] ?? cmd.args[++i];
+      if (!value) continue;
+      if (named[1]!.toLowerCase() === "destination") dest = value;
+      else sources.push(value);
+    } else if (!arg.startsWith("-")) {
+      sources.push(arg);
     }
   }
-  if (cmd.positionals.length >= 2) {
-    return [cmd.positionals[cmd.positionals.length - 1]!];
-  }
-  return [];
+  return { sources, dest: dest ?? (sources.length >= 2 ? sources.pop() : undefined) };
 }
 
 function extractMoveTargets(cmd: ParsedCommand, ctx: PathContext): { rawAll: string[]; wsResolved: string[] } {
   const rawAll: string[] = [];
   const wsResolved: string[] = [];
+  const rename = cmd.executable === "ren" || cmd.executable === "rename-item";
   const platform = inferPlatform(ctx);
   const pathApi = platform === "win32" ? path.win32 : path.posix;
 
@@ -194,7 +274,7 @@ function extractMoveTargets(cmd: ParsedCommand, ctx: PathContext): { rawAll: str
   for (let i = 0; i < cmd.args.length; i++) {
     const arg = cmd.args[i]!;
     const pInline = /^-(?:path|literalpath)[:=](.+)$/i.exec(arg);
-    const dInline = /^-destination[:=](.+)$/i.exec(arg);
+    const dInline = /^-(?:destination|newname)[:=](.+)$/i.exec(arg);
     if (pInline?.[1]) {
       explicitPath = pInline[1];
       continue;
@@ -207,7 +287,7 @@ function extractMoveTargets(cmd: ParsedCommand, ctx: PathContext): { rawAll: str
       explicitPath = cmd.args[++i]!;
       continue;
     }
-    if (/^-destination$/i.test(arg) && i + 1 < cmd.args.length) {
+    if (/^-(?:destination|newname)$/i.test(arg) && i + 1 < cmd.args.length) {
       explicitDest = cmd.args[++i]!;
       continue;
     }
@@ -220,21 +300,21 @@ function extractMoveTargets(cmd: ParsedCommand, ctx: PathContext): { rawAll: str
   const destRaw = explicitDest ?? (pos.length >= 2 ? pos[pos.length - 1] : undefined);
 
   if (sources.length > 0 && destRaw) {
-    rawAll.push(...sources, destRaw);
-    const destAbs = resolveTargetPath(destRaw, ctx);
-    const destIsDir = fs.existsSync(destAbs) && fs.lstatSync(destAbs).isDirectory();
+    const destAbs = rename && sources.length === 1 && !/[\\/]/.test(destRaw)
+      ? pathApi.join(pathApi.dirname(resolveTargetPath(sources[0]!, ctx)), destRaw)
+      : resolveTargetPath(destRaw, ctx);
+    rawAll.push(...sources, rename ? destAbs : destRaw);
+    const destIsDir = !rename && fs.statSync(destAbs, { throwIfNoEntry: false })?.isDirectory();
     for (const s of sources) {
       if (isInsideWorkspace(s, ctx)) {
         const srcAbs = resolveTargetPath(s, ctx);
         wsResolved.push(srcAbs);
         if (destIsDir && isInsideWorkspace(destRaw, ctx)) {
-          wsResolved.push(pathApi.join(destAbs, pathApi.basename(srcAbs)));
+          appendSnapshotTargets(wsResolved, pathApi.join(destAbs, pathApi.basename(srcAbs)), ctx);
         }
       }
     }
-    if (!destIsDir && isInsideWorkspace(destRaw, ctx)) {
-      wsResolved.push(destAbs);
-    }
+    if (!destIsDir) appendSnapshotTargets(wsResolved, destAbs, ctx);
   } else {
     rawAll.push(...cmd.positionals);
   }
@@ -271,9 +351,7 @@ export function extractShellMutationTargets(cmd: ParsedCommand, ctx: PathContext
   const snapshotCandidates: string[] = [];
 
   for (const r of cmd.outputRedirections) {
-    if (isInsideWorkspace(r, ctx)) {
-      snapshotCandidates.push(resolveTargetPath(r, ctx));
-    }
+    appendSnapshotTargets(snapshotCandidates, r, ctx);
   }
 
   const exe = cmd.executable;
@@ -287,53 +365,56 @@ export function extractShellMutationTargets(cmd: ParsedCommand, ctx: PathContext
         cleaned = cleaned.slice(0, -2) || ".";
       }
       if (cleaned === "." || cleaned === "./" || cleaned === ".\\") continue;
-      if (isInsideWorkspace(cleaned, ctx)) {
-        snapshotCandidates.push(resolveTargetPath(cleaned, ctx));
-      }
+      appendSnapshotTargets(snapshotCandidates, cleaned, ctx);
     }
   } else if (MOVE_COMMANDS.has(exe)) {
     const mv = extractMoveTargets(cmd, ctx);
     writes.push(...mv.rawAll);
     snapshotCandidates.push(...mv.wsResolved);
   } else if (COPY_COMMANDS.has(exe)) {
-    const dests = extractCopyDestinationTargets(cmd);
-    writes.push(...dests);
-    for (const d of dests) {
-      if (isInsideWorkspace(d, ctx)) {
-        snapshotCandidates.push(resolveTargetPath(d, ctx));
+    const { sources, dest } = extractCopyTargets(cmd);
+    if (dest) {
+      writes.push(dest);
+      const destAbs = resolveTargetPath(dest, ctx);
+      if (fs.statSync(destAbs, { throwIfNoEntry: false })?.isDirectory()) {
+        const api = inferPlatform(ctx) === "win32" ? path.win32 : path.posix;
+        for (const source of sources) {
+          const matchedSources: string[] = [];
+          if (/[*?]/.test(source)) appendSnapshotTargets(matchedSources, source, ctx);
+          else matchedSources.push(resolveTargetPath(source, ctx));
+          for (const file of matchedSources) {
+            const child = api.join(destAbs, api.basename(file));
+            writes.push(child);
+            appendSnapshotTargets(snapshotCandidates, child, ctx);
+          }
+        }
+      } else {
+        appendSnapshotTargets(snapshotCandidates, dest, ctx);
       }
     }
   } else if (exe === "sed") {
     const sedTargets = extractSedInPlaceTargets(cmd);
     writes.push(...sedTargets);
     for (const t of sedTargets) {
-      if (isInsideWorkspace(t, ctx)) {
-        snapshotCandidates.push(resolveTargetPath(t, ctx));
-      }
+      appendSnapshotTargets(snapshotCandidates, t, ctx);
     }
   } else if (exe === "perl") {
     const perlTargets = extractPerlInPlaceTargets(cmd);
     writes.push(...perlTargets);
     for (const t of perlTargets) {
-      if (isInsideWorkspace(t, ctx)) {
-        snapshotCandidates.push(resolveTargetPath(t, ctx));
-      }
+      appendSnapshotTargets(snapshotCandidates, t, ctx);
     }
   } else if (exe === "tee") {
     for (const p of cmd.positionals) {
       if (!p.trim()) continue;
       writes.push(p);
-      if (isInsideWorkspace(p, ctx)) {
-        snapshotCandidates.push(resolveTargetPath(p, ctx));
-      }
+      appendSnapshotTargets(snapshotCandidates, p, ctx);
     }
   } else if (PS_WRITE_CMDS.has(exe) || PS_SHORT_WRITE_ALIASES.has(exe)) {
     const psTargets = extractPowerShellWriteTargets(cmd);
     writes.push(...psTargets);
     for (const p of psTargets) {
-      if (isInsideWorkspace(p, ctx)) {
-        snapshotCandidates.push(resolveTargetPath(p, ctx));
-      }
+      appendSnapshotTargets(snapshotCandidates, p, ctx);
     }
   } else if (exe === "git" && cmd.positionals.length >= 2) {
     const sub = cmd.positionals[0]!.toLowerCase();

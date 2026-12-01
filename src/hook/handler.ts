@@ -1,4 +1,5 @@
 import {
+  CATASTROPHIC_RULE_IDS,
   loadConfig,
   resolveDataDir,
   resolveHomeDir,
@@ -170,7 +171,7 @@ export function handleSessionStartPayload(
   const dataDir = opts.dataDir ?? resolveDataDir(env, homeDir);
   try {
     const ctx = buildPathContext(payload, homeDir, env);
-    const config = loadConfig(ctx.workspacePaths, dataDir);
+    const config = loadConfig(ctx.workspacePaths, dataDir, homeDir);
     if (opts.onSessionStartGc) {
       opts.onSessionStartGc(dataDir, config);
     } else {
@@ -204,7 +205,7 @@ export function handlePreToolUsePayload(
 
   try {
     const ctx = buildPathContext(payload, homeDir, env);
-    const config = loadConfig(ctx.workspacePaths, dataDir);
+    const config = loadConfig(ctx.workspacePaths, dataDir, homeDir);
     fallbackPass = config.passDecision;
 
     if (opts.parseError) {
@@ -240,7 +241,7 @@ export function handlePreToolUsePayload(
 
     if (fileTargets.length > 0 && (!match || match.decision !== "deny")) {
       const fm = evaluateFileWrite(fileTargets, ctx);
-      if (fm && !config.allowRules.includes(fm.ruleId)) {
+      if (fm && (CATASTROPHIC_RULE_IDS.has(fm.ruleId) || !config.allowRules.includes(fm.ruleId))) {
         if (!match || fm.decision === "deny") match = fm;
       }
     }
@@ -252,17 +253,28 @@ export function handlePreToolUsePayload(
     let snapshotId: string | undefined;
     if (finalDecision !== "deny" && config.snapshot.enabled) {
       const snapFn = opts.onPreWriteSnapshot ?? capturePreToolSnapshot;
-      snapshotId = snapFn({
-        toolName,
-        commandLine: commandLines.join(" && ") || undefined,
-        commandLines,
-        fileTargets,
-        ctx,
-        config,
-        dataDir,
-        conversationId: payload.conversationId,
-        stepIdx: payload.stepIdx,
-      });
+      try {
+        snapshotId = snapFn({
+          toolName,
+          commandLine: commandLines.join(" && ") || undefined,
+          commandLines,
+          fileTargets,
+          ctx,
+          config,
+          dataDir,
+          conversationId: payload.conversationId,
+          stepIdx: payload.stepIdx,
+        });
+      } catch (err) {
+        appendLog(dataDir, {
+          t: new Date().toISOString(),
+          event: "SnapshotError",
+          toolName,
+          decision: finalDecision,
+          ruleId: match?.ruleId,
+          error: String(err),
+        });
+      }
     }
 
     appendLog(dataDir, {

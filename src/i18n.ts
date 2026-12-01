@@ -1,4 +1,4 @@
-import type { GuardConfig, LangSetting } from "./config.js";
+import { CATASTROPHIC_RULE_IDS, type GuardConfig, type LangSetting } from "./config.js";
 import type { GuardMatch } from "./guard/rules.js";
 
 export type ResolvedLang = "en" | "zh";
@@ -40,6 +40,10 @@ const RULE_TITLES: Record<string, { en: string; zh: string }> = {
     en: "Recursive deletion scoped inside workspace",
     zh: "检测到工作区内的递归删除操作",
   },
+  G107: {
+    en: "Shell nesting exceeds the guard inspection limit",
+    zh: "Shell 命令嵌套超过护栏分析上限",
+  },
   G106: {
     en: "File write/edit targets a sensitive file or path outside allowed workspace/artifact roots",
     zh: "检测到文件写入/编辑目标位于敏感路径或工作区允许范围之外",
@@ -67,6 +71,12 @@ export function formatDecisionReason(
   const lang = resolveLang(config.lang, env);
   const title = RULE_TITLES[match.ruleId]?.[lang] ?? match.detail;
 
+  if (CATASTROPHIC_RULE_IDS.has(match.ruleId) || match.ruleId === "G107") {
+    return lang === "zh"
+      ? `[safelatch][规则 ${match.ruleId}] ${title}（${match.detail}）。`
+      : `[safelatch][Rule ${match.ruleId}] ${title} (${match.detail}).`;
+  }
+
   if (lang === "zh") {
     return (
       `[safelatch][规则 ${match.ruleId}] ${title}（${match.detail}）。` +
@@ -88,13 +98,14 @@ export interface EffectiveDecisionResult {
 
 export function resolveEffectiveDecision(
   match: GuardMatch | null,
-  config: Pick<GuardConfig, "mode" | "passDecision" | "lang">,
+  config: Pick<GuardConfig, "mode" | "passDecision" | "lang" | "allowCatastrophicDowngrade">,
   env: NodeJS.ProcessEnv = process.env,
 ): EffectiveDecisionResult {
   if (!match || config.mode === "off" || config.mode === "monitor") {
     return { decision: config.passDecision, ruleId: null, reason: null };
   }
-  const decision = config.mode === "ask-only" ? "force_ask" : match.decision;
+  const hardDeny = CATASTROPHIC_RULE_IDS.has(match.ruleId) && !config.allowCatastrophicDowngrade;
+  const decision = hardDeny ? "deny" : config.mode === "ask-only" ? "force_ask" : match.decision;
   return {
     decision,
     ruleId: match.ruleId,

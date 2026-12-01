@@ -1,13 +1,13 @@
 # SafeLatch vs. Alternatives
 
-This document compares **SafeLatch (`safelatch` v0.2.0)** against native editor controls, pure pre-execution blockers, and standalone static skill scanners so teams can combine the right layers without overlapping hooks or blind spots.
+SafeLatch v0.2.1 snapshots supported shell file changes in Antigravity so they can be undone. Antigravity supports rewind, runtime guarding, and offline audit. Claude Code and Cursor support offline audit. See [running alongside cc-safety-net](#2-safelatch-vs-kenryu42cc-safety-net).
 
 ## Quick Matrix
 
 | Dimension | Antigravity Strict Mode + `/rewind` | `kenryu42/cc-safety-net` | Static Skill/MCP Scanners | **SafeLatch (`safelatch`)** |
 | :--- | :--- | :--- | :--- | :--- |
-| **Primary Strength** | OS terminal sandboxing + structured file-tool `/rewind` | Mature pre-execution shell command rules across 16 agents | Pre-install Markdown & manifest inspection | **Audit X-Ray (`audit`) + Shell Rewind (`#851`) + `PreToolUse` Guard** |
-| **Time to First Value (TTFV)** | Immediate inside Antigravity | Passive until blocked | < 30 seconds CLI scan | **< 10 seconds read-only multi-host CLI (`npx -y safelatch@0.2.0 audit`)** |
+| **Primary Strength** | OS terminal sandboxing + structured file-tool `/rewind` | Mature pre-execution shell command rules across 16 agents | Pre-install Markdown & manifest inspection | **Audit X-Ray (`audit`) + Antigravity Shell Rewind (`#851`) and `PreToolUse` Guard** |
+| **Time to First Value (TTFV)** | Immediate inside Antigravity | Passive until blocked | < 30 seconds CLI scan | **Read-only multi-host CLI after package acquisition (`npx -y safelatch@0.2.1 audit`)** |
 | **Capabilities & Network X-Ray** | — | — | Varies | **Yes (`hookEvents`, local/remote MCP endpoints, skills, rules)** |
 | **Multi-Host Discovery** | Antigravity only | 16 agents | Often single format | **Antigravity + Claude Code + Cursor (targeted config files)** |
 | **Shell-Mutation Rollback (`sed -i`, `>`, `Set-Content`)** | Misses direct shell writes (`google-antigravity#851`) | Explicitly out of scope (blocks only) | — | **Yes (`sha256` blobs + `existed: false` shell artifact cleanup)** |
@@ -30,15 +30,15 @@ This document compares **SafeLatch (`safelatch` v0.2.0)** against native editor 
 
 - **`cc-safety-net`** is an excellent multi-agent command blocker with rich cloud/provider presets and a local GUI.
 - **What SafeLatch adds**:
-  1. **Reversibility**: Blocking bad commands is only half the story—once a legitimate command (`sed -i`, refactor script, migration) goes slightly wrong, `safelatch diff` and `safelatch restore` recover the exact bytes.
+  1. **Reversibility**: Blocking bad commands is only half the story—after a supported mutation, `safelatch diff` previews the change and `safelatch restore` can recover the captured bytes.
   2. **Supply-Chain Audit & X-Ray**: Before trusting a third-party plugin or MCP config, `safelatch audit` inspects scripts, bundles (`scripts/hook.mjs` -> `dist/hook.mjs`), JSONC MCP configs, rules, and skills locally and emits **SARIF 2.1.0** for CI.
-- **Can you run both?** Yes—either run SafeLatch standalone, or set SafeLatch `mode: "ask-only"` if you want snapshots + offline X-Ray auditing paired with another command blocker (note: running two `PreToolUse` hooks slightly adds startup latency per tool call).
+- **Can you run both?** Yes. Both tools can remain installed. Set SafeLatch’s global `mode: "ask-only"` if you want it to ask for confirmation on hard-rule matches while the other command blocker stays active. Running two `PreToolUse` hooks adds a second hook invocation per tool call.
 
 ### 3. SafeLatch vs. Standalone MCP / Skill Scanners
 
 - Many static scanners focus solely on `SKILL.md` prompt-injection heuristics or require uploading manifests/APIs.
-- **SafeLatch** checks the *executable glue* around skills as well (`hooks.json`, wrapper scripts, bundled ESM targets, `mcp_config.json`, `settings.json`), stays **100% offline**, and refuses to penalize normal `https://` SaaS MCP servers while highlighting every outbound URL in a **Capabilities & Network X-Ray**.
+- **SafeLatch** checks the *executable glue* around skills as well (`hooks.json`, wrapper scripts, bundled ESM targets, `mcp_config.json`, `settings.json`), stays **100% offline**, and refuses to penalize normal `https://` SaaS MCP servers while listing configured MCP endpoints with URL credentials redacted. Dynamic external entry points appear as gaps in static coverage. Private repositories need GitHub Code Security for SARIF upload.
 
 ## Upgrading from `agy-guard` (`0.1.0`)
 
-`agy-guard` has been renamed to **`SafeLatch` (`safelatch`)** to avoid ecosystem collisions with Antigravity helper scripts (`modue-harness`, `claude-foreman`, etc.) and follow Antigravity's strict plugin naming rules. Running `npx -y safelatch@0.2.0 install` automatically removes old `~/.gemini/config/plugins/agy-guard` hook entries so hooks never double-fire, while preserving access to `.agents/agy-guard.json` and legacy `~/.agy-guard/snapshots` history.
+`agy-guard` has been renamed to **`SafeLatch` (`safelatch`)** to avoid ecosystem collisions with Antigravity helper scripts (`modue-harness`, `claude-foreman`, etc.) and follow Antigravity's strict plugin naming rules. Running `npx -y safelatch@0.2.1 install` automatically removes old `~/.gemini/config/plugins/agy-guard` hook entries so hooks never double-fire, while preserving access to `.agents/agy-guard.json` and legacy `~/.agy-guard/snapshots` history.
