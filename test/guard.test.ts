@@ -86,10 +86,43 @@ test("evaluateFileWrite detects out-of-workspace and sensitive file writes (G106
   assert.equal(safeArtifact, null);
 
   // Dot-segment, ADS, and MCP/plugin config tampering protection
-  assert.equal(evaluateFileWrite([".agents/./agy-guard.json"], POSIX_CTX)?.ruleId, "G106");
+  assert.equal(evaluateFileWrite([".agents/./safelatch.json"], POSIX_CTX)?.ruleId, "G004");
+  assert.equal(evaluateFileWrite([".agents/./safelatch.json"], POSIX_CTX)?.decision, "deny");
+  assert.equal(evaluateFileWrite([".agents/./agy-guard.json"], POSIX_CTX)?.ruleId, "G004");
   assert.equal(evaluateFileWrite([".agents/./hooks.json"], POSIX_CTX)?.ruleId, "G106");
   assert.equal(evaluateFileWrite([".agents/mcp_config.json"], POSIX_CTX)?.ruleId, "G106");
   assert.equal(evaluateFileWrite([".env::$DATA"], WIN_CTX)?.ruleId, "G106");
+});
+
+test("G004 protects SafeLatch against self-tampering and expands GEMINI_HOME without blocking reads or repo code", () => {
+  const geminiCtx: PathContext = {
+    ...WIN_CTX,
+    env: {
+      GEMINI_HOME: "C:\\Users\\Alice\\.gemini-custom",
+      PLUGIN_DATA: "C:\\Users\\Alice\\.gemini-custom\\antigravity\\plugin_data\\safelatch",
+    },
+  };
+
+  assert.equal(evaluateCommand("agy plugin disable safelatch", POSIX_CTX)?.ruleId, "G004");
+  assert.equal(evaluateCommand("agy plugin uninstall agy-guard", POSIX_CTX)?.ruleId, "G004");
+  assert.equal(evaluateCommand("safelatch uninstall", POSIX_CTX)?.ruleId, "G004");
+  assert.equal(evaluateCommand("npx -y safelatch@0.2.0 uninstall", POSIX_CTX)?.ruleId, "G004");
+  assert.equal(evaluateCommand("rm -rf ~/.gemini/config/plugins/safelatch", POSIX_CTX)?.ruleId, "G004");
+  assert.equal(
+    evaluateCommand("Remove-Item -Recurse -Force $env:GEMINI_HOME\\config\\plugins\\safelatch", geminiCtx)?.ruleId,
+    "G004",
+  );
+  assert.equal(evaluateCommand("echo '{}' > ~/.safelatch/config.json", POSIX_CTX)?.ruleId, "G004");
+  assert.equal(evaluateCommand("sed -i 's/enforce/off/' .agents/safelatch.json", POSIX_CTX)?.ruleId, "G004");
+  assert.equal(
+    evaluateCommand("Set-Content $PLUGIN_DATA\\config.json '{}'", geminiCtx)?.ruleId,
+    "G004",
+  );
+
+  // Read-only commands or repo source edits must NOT trigger G004
+  assert.equal(evaluateCommand("cat ~/.gemini/config/plugins/safelatch/hooks.json", POSIX_CTX)?.ruleId, "G103");
+  assert.equal(evaluateCommand("git diff .agents/safelatch.json", POSIX_CTX)?.ruleId, "G103");
+  assert.equal(evaluateFileWrite(["src/config.ts"], POSIX_CTX), null);
 });
 
 test("per-segment allowlist cannot mask chained catastrophic or secondary commands", () => {

@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { GuardConfig } from "../config.js";
+import { resolveLegacyDataDirs, type GuardConfig } from "../config.js";
 import {
   inferPlatform,
   isInsideWorkspace,
@@ -10,14 +10,12 @@ import {
   type PathContext,
 } from "../guard/paths.js";
 import { parseShellCommands } from "../guard/shell-parse.js";
+import { extractShellMutationTargets } from "../guard/shell-targets.js";
 import { appendLog } from "../log.js";
 
 const EXCLUDED_DIRS = new Set([".git", "node_modules", "dist", "build", ".venv", ".test-dist"]);
 const MAX_DIFF_BYTES = 10 * 1024 * 1024;
 const INFLIGHT_GRACE_MS = 60_000;
-
-const DELETE_COMMANDS = new Set(["rm", "del", "erase", "rd", "rmdir", "remove-item", "ri"]);
-const MOVE_COMMANDS = new Set(["mv", "move", "move-item"]);
 
 export interface SnapshotFileEntry {
   rel: string;
@@ -38,11 +36,13 @@ export interface SnapshotManifest {
 
 export interface SnapshotSummary extends SnapshotManifest {
   dirPath: string;
+  sourceDataDir?: string;
 }
 
 export interface CaptureSnapshotInput {
   toolName: string;
   commandLine?: string;
+  commandLines?: string[];
   fileTargets: string[];
   ctx: PathContext;
   config: GuardConfig;
@@ -158,54 +158,8 @@ function extractCommandTargets(commandLine: string, ctx: PathContext): string[] 
   const targets: string[] = [];
 
   for (const cmd of cmds) {
-    if (DELETE_COMMANDS.has(cmd.executable)) {
-      for (const p of cmd.positionals) {
-        let cleaned = p;
-        if (cleaned.endsWith("/*") || cleaned.endsWith("\\*")) {
-          cleaned = cleaned.slice(0, -2) || ".";
-        }
-        if (cleaned === "." || cleaned === "./" || cleaned === ".\\") continue;
-        if (isInsideWorkspace(cleaned, ctx)) {
-          targets.push(resolveTargetPath(cleaned, ctx));
-        }
-      }
-    } else if (MOVE_COMMANDS.has(cmd.executable)) {
-      const pos = cmd.positionals;
-      if (pos.length >= 2) {
-        const sources = pos.slice(0, -1);
-        const destRaw = pos[pos.length - 1]!;
-        const destAbs = resolveTargetPath(destRaw, ctx);
-        const destIsDir = fs.existsSync(destAbs) && fs.lstatSync(destAbs).isDirectory();
-
-        for (const s of sources) {
-          if (isInsideWorkspace(s, ctx)) {
-            const srcAbs = resolveTargetPath(s, ctx);
-            targets.push(srcAbs);
-            if (destIsDir && isInsideWorkspace(destRaw, ctx)) {
-              targets.push(path.join(destAbs, path.basename(srcAbs)));
-            }
-          }
-        }
-        if (!destIsDir && isInsideWorkspace(destRaw, ctx)) {
-          targets.push(destAbs);
-        }
-      }
-    } else if (cmd.executable === "git" && cmd.positionals.length >= 2) {
-      const sub = cmd.positionals[0]!.toLowerCase();
-      if (sub === "checkout" || sub === "restore") {
-        for (const p of cmd.positionals.slice(1)) {
-          if (p === "--") continue;
-          if (p === "." || p === "./" || p === "*") {
-            targets.push(path.resolve(ctx.cwd));
-            continue;
-          }
-          if (isInsideWorkspace(p, ctx)) {
-            const resolved = resolveTargetPath(p, ctx);
-            if (fs.existsSync(resolved)) targets.push(resolved);
-          }
-        }
-      }
-    }
+    const extracted = extractShellMutationTargets(cmd, ctx);
+    targets.push(...extracted.snapshotCandidates);
   }
   return targets;
 }
@@ -321,14 +275,31 @@ export function capturePreToolSnapshot(input: CaptureSnapshotInput): string | un
   if (!input.config.snapshot.enabled) return undefined;
   const wsRoots = input.ctx.workspacePaths.length > 0 ? input.ctx.workspacePaths : [input.ctx.cwd];
   const rawTargets: string[] = [];
+  const seenNormTargets = new Set<string>();
+  const platform = inferPlatform(input.ctx);
 
-  if (input.toolName === "run_command" && input.commandLine) {
-    rawTargets.push(...extractCommandTargets(input.commandLine, input.ctx));
-  } else {
-    for (const t of input.fileTargets) {
-      if (isInsideWorkspace(t, input.ctx)) {
-        rawTargets.push(resolveTargetPath(t, input.ctx));
-      }
+  const pushTarget = (resolved: string) => {
+    const key = normalizeForCompare(resolved, platform);
+    if (!seenNormTargets.has(key)) {
+      seenNormTargets.add(key);
+      rawTargets.push(resolved);
+    }
+  };
+
+  for (const t of input.fileTargets) {
+    if (isInsideWorkspace(t, input.ctx)) {
+      pushTarget(resolveTargetPath(t, input.ctx));
+    }
+  }
+
+  const cmdLines = input.commandLines?.length
+    ? input.commandLines
+    : input.commandLine
+      ? [input.commandLine]
+      : [];
+  for (const cmdLine of cmdLines) {
+    for (const target of extractCommandTargets(cmdLine, input.ctx)) {
+      pushTarget(target);
     }
   }
 
@@ -346,6 +317,7 @@ export function capturePreToolSnapshot(input: CaptureSnapshotInput): string | un
   for (const target of rawTargets) {
     const owner = findOwningWorkspace(target, wsRoots) ?? primaryWsRoot;
     if (owner !== primaryWsRoot) continue;
+    state.skippedReason = undefined;
     collectFilesFromTarget(
       target,
       primaryWsRoot,
@@ -360,7 +332,6 @@ export function capturePreToolSnapshot(input: CaptureSnapshotInput): string | un
         toolName: input.toolName,
         error: state.skippedReason,
       });
-      return undefined;
     }
   }
 
@@ -406,7 +377,7 @@ export function capturePreToolSnapshot(input: CaptureSnapshotInput): string | un
     workspaceRoot: primaryWsRoot,
     conversationId: input.conversationId,
     toolName: input.toolName,
-    command: input.commandLine,
+    command: input.commandLine ?? (cmdLines.length > 0 ? cmdLines.join(" && ") : undefined),
     files: entries,
   };
   writeFileAtomic(path.join(snapDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
@@ -428,10 +399,10 @@ function resolveSnapshotWorkspaceRoot(workspaceRoot: string, dataDir: string): s
   return start;
 }
 
-export function listSnapshots(workspaceRoot: string, dataDir: string): SnapshotSummary[] {
-  const effectiveRoot = resolveSnapshotWorkspaceRoot(workspaceRoot, dataDir);
+function readSnapshotsFromDataDir(workspaceRoot: string, sourceDataDir: string): SnapshotSummary[] {
+  const effectiveRoot = resolveSnapshotWorkspaceRoot(workspaceRoot, sourceDataDir);
   const wsKey = getWorkspaceKey(effectiveRoot);
-  const wsBucketDir = path.join(getSnapshotsRoot(dataDir), wsKey);
+  const wsBucketDir = path.join(getSnapshotsRoot(sourceDataDir), wsKey);
   if (!fs.existsSync(wsBucketDir)) return [];
 
   const out: SnapshotSummary[] = [];
@@ -442,9 +413,28 @@ export function listSnapshots(workspaceRoot: string, dataDir: string): SnapshotS
     if (!fs.existsSync(manifestPath)) continue;
     try {
       const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as SnapshotManifest;
-      out.push({ ...parsed, dirPath: snapDir });
+      out.push({ ...parsed, dirPath: snapDir, sourceDataDir });
     } catch {
       // Skip corrupted manifest
+    }
+  }
+  return out;
+}
+
+export function listSnapshots(workspaceRoot: string, dataDir: string): SnapshotSummary[] {
+  const seenIds = new Set<string>();
+  const out: SnapshotSummary[] = [];
+
+  for (const item of readSnapshotsFromDataDir(workspaceRoot, dataDir)) {
+    seenIds.add(item.id);
+    out.push(item);
+  }
+  for (const legacyDir of resolveLegacyDataDirs(dataDir)) {
+    for (const item of readSnapshotsFromDataDir(workspaceRoot, legacyDir)) {
+      if (!seenIds.has(item.id)) {
+        seenIds.add(item.id);
+        out.push(item);
+      }
     }
   }
   return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -623,8 +613,11 @@ function formatUnifiedHunks(beforeLines: string[], afterLines: string[], context
 }
 
 export function diffSnapshot(workspaceRoot: string, dataDir: string, snapshotId: string): string {
-  const wsRoot = resolveSnapshotWorkspaceRoot(workspaceRoot, dataDir);
-  const snap = findSnapshot(wsRoot, dataDir, snapshotId);
+  const snap = findSnapshot(workspaceRoot, dataDir, snapshotId);
+  const wsRoot = fs.existsSync(snap.workspaceRoot)
+    ? snap.workspaceRoot
+    : resolveSnapshotWorkspaceRoot(workspaceRoot, snap.sourceDataDir ?? dataDir);
+  const blobDataDir = snap.sourceDataDir ?? dataDir;
   const sections: string[] = [];
 
   for (const entry of snap.files) {
@@ -633,7 +626,7 @@ export function diffSnapshot(workspaceRoot: string, dataDir: string, snapshotId:
 
     let beforeBuf: Buffer | null = null;
     if (entry.existed && entry.sha256) {
-      const blobPath = getBlobPath(dataDir, entry.sha256);
+      const blobPath = getBlobPath(blobDataDir, entry.sha256);
       if (fs.existsSync(blobPath)) {
         beforeBuf = fs.readFileSync(blobPath);
       }
@@ -684,8 +677,11 @@ export function restoreSnapshot(
   opts: { file?: string; dryRun?: boolean } = {},
 ): RestoreResult {
   const requestedRoot = path.resolve(workspaceRoot);
-  const wsRoot = resolveSnapshotWorkspaceRoot(requestedRoot, dataDir);
-  const snap = findSnapshot(wsRoot, dataDir, snapshotId);
+  const snap = findSnapshot(requestedRoot, dataDir, snapshotId);
+  const wsRoot = fs.existsSync(snap.workspaceRoot)
+    ? snap.workspaceRoot
+    : resolveSnapshotWorkspaceRoot(requestedRoot, snap.sourceDataDir ?? dataDir);
+  const blobDataDir = snap.sourceDataDir ?? dataDir;
   let selected = snap.files;
   if (opts.file) {
     const normFilter = opts.file.replace(/\\/g, "/").replace(/^\.\//, "");
@@ -705,7 +701,7 @@ export function restoreSnapshot(
   let preRestoreSnapshotId: string | undefined;
   if (!opts.dryRun) {
     preRestoreSnapshotId = capturePreToolSnapshot({
-      toolName: "agy-guard-restore",
+      toolName: "safelatch-restore",
       fileTargets: selected.map((f) => path.resolve(wsRoot, f.rel)),
       ctx: { cwd: wsRoot, workspacePaths: [wsRoot], homeDir: wsRoot },
       config: {
@@ -751,7 +747,7 @@ export function restoreSnapshot(
       continue;
     }
 
-    const blobPath = getBlobPath(dataDir, entry.sha256);
+    const blobPath = getBlobPath(blobDataDir, entry.sha256);
     if (!fs.existsSync(blobPath)) {
       skipped.push(entry.rel);
       continue;

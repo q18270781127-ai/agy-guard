@@ -34,13 +34,17 @@ async function collectFiles(dir: string, ext: string): Promise<string[]> {
   return files;
 }
 
-test("src/ and dist/ contain zero network or subprocess APIs", async () => {
+test("src/, dist/, and runtime scripts contain zero network or subprocess APIs", async () => {
   const srcFiles = await collectFiles(path.join(ROOT_DIR, "src"), ".ts");
   const distFiles = await collectFiles(path.join(ROOT_DIR, "dist"), ".mjs");
+  const runtimeScripts = [
+    path.join(ROOT_DIR, "scripts", "hook.mjs"),
+    path.join(ROOT_DIR, "scripts", "install.mjs"),
+  ];
   assert.ok(srcFiles.length > 0, "Expected TypeScript files in src/");
   assert.ok(distFiles.length > 0, "Expected ESM bundles in dist/");
 
-  for (const file of [...srcFiles, ...distFiles]) {
+  for (const file of [...srcFiles, ...distFiles, ...runtimeScripts]) {
     const content = await fs.readFile(file, "utf8");
     const rel = path.relative(ROOT_DIR, file);
     for (const { label, regex } of FORBIDDEN_PATTERNS) {
@@ -53,8 +57,34 @@ test("src/ and dist/ contain zero network or subprocess APIs", async () => {
   }
 });
 
-test("package.json has zero runtime dependencies", async () => {
+test("package.json has zero runtime dependencies and declares mcpName", async () => {
   const raw = await fs.readFile(path.join(ROOT_DIR, "package.json"), "utf8");
   const pkg = JSON.parse(raw) as Record<string, unknown>;
   assert.equal(pkg.dependencies, undefined, "package.json must not declare runtime dependencies");
+  assert.equal(pkg.mcpName, "io.github.safelatch-dev/safelatch");
+});
+
+test("all GitHub Actions workflows and composite action.yml pin uses: to 40-char commit SHAs", async () => {
+  const workflowDir = path.join(ROOT_DIR, ".github", "workflows");
+  const workflowFiles = (await fs.readdir(workflowDir))
+    .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
+    .map((f) => path.join(workflowDir, f));
+  const filesToCheck = [path.join(ROOT_DIR, "action.yml"), ...workflowFiles];
+
+  for (const file of filesToCheck) {
+    const text = await fs.readFile(file, "utf8");
+    const rel = path.relative(ROOT_DIR, file);
+    const usesMatches = text.matchAll(/^\s*(?:-\s*)?uses:\s*([^\s#]+)/gm);
+    let count = 0;
+    for (const m of usesMatches) {
+      count++;
+      const ref = m[1]!;
+      assert.match(
+        ref,
+        /@[0-9a-f]{40}$/,
+        `Unpinned GitHub Action in ${rel}: ${ref} (must pin to 40-char commit SHA)`,
+      );
+    }
+    assert.ok(count > 0, `Expected at least one uses: reference in ${rel}`);
+  }
 });

@@ -1,160 +1,171 @@
 <div align="center">
 
-<img src="./assets/logo.svg" width="72" height="72" alt="agy-guard logo" />
+<img src="assets/logo.svg" alt="SafeLatch logo" width="88" height="88" />
 
-# agy-guard
+# SafeLatch (`safelatch`)
 
-**Local safety net for Google Antigravity — runtime destructive-action guard, automatic pre-write snapshots, and offline plugin security auditor.**
+**10-second offline X-Ray audit, shell-aware rewind, and `PreToolUse` runtime guard for AI coding agents.**
 
-English | [简体中文](./README.zh-CN.md)
+[![CI](https://github.com/safelatch-dev/safelatch/actions/workflows/ci.yml/badge.svg)](https://github.com/safelatch-dev/safelatch/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/safelatch-dev/safelatch/actions/workflows/codeql.yml/badge.svg)](https://github.com/safelatch-dev/safelatch/actions/workflows/codeql.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/safelatch-dev/safelatch/badge)](https://scorecard.dev/viewer/?uri=github.com/safelatch-dev/safelatch)
+[![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](package.json)
+[![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-339933.svg)](package.json)
 
-[![CI](https://github.com/q18270781127-ai/agy-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/q18270781127-ai/agy-guard/actions/workflows/ci.yml)
-[![CodeQL](https://github.com/q18270781127-ai/agy-guard/actions/workflows/codeql.yml/badge.svg)](https://github.com/q18270781127-ai/agy-guard/actions/workflows/codeql.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Glama MCP Server](https://glama.ai/mcp/servers/q18270781127-ai/agy-guard/badges/score.svg)](https://glama.ai/mcp/servers/q18270781127-ai/agy-guard)
+**English** | **[简体中文](README.zh-CN.md)** | **[Tool Comparisons](COMPARISONS.md)**
 
-<p align="center">
-  <img src="./assets/demo.svg" width="840" alt="agy-guard animated terminal walkthrough" />
-</p>
+</div>
 
+## Quickstart (< 30 Seconds)
+
+**1. Zero-install 10-second Security & Capability X-Ray (read-only, 0 hooks touched):**
+
+```bash
+npx -y safelatch@0.2.0 audit --workspace .
+```
+
+**2. Full 3-Layer Defense (Antigravity Plugin + Shell Rewind + `PreToolUse` Guard):**
+
+```bash
+# Antigravity CLI
+agy plugin install https://github.com/safelatch-dev/safelatch
+
+# Antigravity Desktop / Node.js (also auto-migrates legacy `agy-guard` hooks)
+npx -y safelatch@0.2.0 install
+```
+
+<div align="center">
+  <img src="assets/demo.svg" alt="SafeLatch terminal demo showing 10s X-Ray audit, shell rewind, and runtime guard" width="820" />
 </div>
 
 ---
 
-## Why `agy-guard`?
+## Why 3 Defense Layers Together?
 
-Autonomous coding agents can accidentally wipe directories (`rm -rf`, `Remove-Item -Recurse`), run destructive Git resets, leak credentials, or load risky third-party plugins. `agy-guard` protects your workspace **100% locally** without touching host binaries or sending anything to the cloud:
+Pure runtime command blockers (`cc-safety-net`) stop `rm -rf`, yet cannot recover files corrupted by shell tools once allowed. Native Antigravity `/rewind` rolls back structured `edit_file` calls, yet misses direct shell edits ([`google-antigravity#851`](https://github.com/google-gemini/antigravity/issues/851)). And `plugin.json` manifests do not declare which hooks, scripts, or remote MCP URLs a community plugin actually runs ([`arXiv:2609.23809`](https://arxiv.org/abs/2609.23809)).
 
-1. **Runtime Guard (`PreToolUse`)** — Deterministically intercepts catastrophic commands (`deny`) and risky operations or sensitive/out-of-workspace writes (`force_ask`) across `sh`, `cmd`, and PowerShell.
-2. **Pre-Write Snapshot & Restore** — Automatically captures deduplicated, quota-bounded snapshots before edits or deletions so you can diff and roll back in one CLI command.
-3. **Offline Plugin & Config Audit** — Read-only static audit of Antigravity `plugin.json`, `hooks.json`, global & per-plugin `mcp_config.json`, `rules/*.md`, `skills/**/SKILL.md`, and hook scripts with A–F scoring.
+SafeLatch closes all three gaps locally with **zero runtime dependencies**, **zero network calls**, and **zero `child_process` imports**:
 
-> [!NOTE]
-> **Security Commitments**: Zero runtime dependencies · Zero network calls · Zero subprocess spawning in `src/` & `dist/` · Unminified ESM bundles in `dist/` for direct inspection · Automated self-check test on every build.
+### 1. Offline Security & Capability X-Ray (`audit`, 10s TTFV)
+
+Scans installed plugins, hooks, MCP configs, rules, and skills **100% offline without executing untrusted scripts**:
+
+- **Multi-Host Targeted Discovery**: Inspects Antigravity (`~/.gemini/config`, `.agents/`), Claude Code (`~/.claude`, `.claude/`, `.mcp.json`), and Cursor (`~/.cursor`, `.cursor/`, `.cursorrules`) config paths directly without walking editor extension caches.
+- **Capabilities & Network X-Ray**: Surfaces every `hookEvents` trigger, stdio MCP server, remote MCP/tunnel endpoint, rule, and skill in a transparent inventory table.
+- **JSONC & Deep Wrapper Scanning**: Parses JSONC comments/trailing commas cleanly and follows relative script imports (`scripts/hook.mjs` → `dist/hook.mjs`).
+- **Low-Noise `A004`**: Standard `https://` MCP endpoints receive **0 score penalty** while still appearing in your Capabilities X-Ray; only plaintext `http://`/`ws://`, raw IPs, ephemeral tunnels (`ngrok`, `trycloudflare.com`), and unpinned `npx -y` / `@latest` runners are flagged.
+- **CI & GitHub Code Scanning (`--sarif`)**: Drop SafeLatch into any repo workflow using the official Composite Action:
+
+```yaml
+- uses: safelatch-dev/safelatch@v0.2.0
+  with:
+    path: "."
+    fail-on: "high"
+    upload-sarif: "true" # requires security-events: write
+```
+
+### 2. Shell-Aware Pre-Write Snapshot & CLI Rewind (`snapshots` / `diff` / `restore`)
+
+Antigravity's native `/rewind` misses file modifications performed inside shell commands. On every non-denied tool call, SafeLatch captures deduplicated content-addressed `sha256` snapshots before execution:
+
+- **Captures Both Structured Edits & Shell Mutations**:
+  - Editor tools: `write_file`, `edit_file`, `mcp_agy-fast_fast_apply_edits` (both edited `hunks` AND `verify` shell targets).
+  - Shell writes & deletes: output redirections (`>`, `>>`, `1>`, `&>`, `*>`), GNU & macOS BSD `sed -i`, case-sensitive `perl -i`, `tee`, `cp` / `Copy-Item`, PowerShell `Set-Content` / `Add-Content` / `Out-File`, `rm` / `Remove-Item` / `del`, `mv` / `Move-Item`, `git checkout` / `restore`, and `mcp_agy-fast_fast_run_checks` batches.
+- **Clean Artifact Rollback (`existed: false`)**: If a shell redirection created a brand-new file during a step, `safelatch restore` removes it cleanly after saving a pre-restore safety backup.
+- **Human-Only Restore**: Restores intentionally live in the CLI (`npx safelatch restore <id> --yes`) and are excluded from MCP tools so an autonomous agent cannot silently revert your workspace.
+
+### 3. Cross-Shell & Self-Defending Runtime Guard (`PreToolUse`)
+
+- **Targeted Self-Defense (`G004`, `deny`)**: Non-downgradable protection prevents runaway agents from running `agy plugin disable safelatch`, `safelatch uninstall`, or deleting/overwriting installed `~/.gemini/config/plugins/safelatch`, `~/.safelatch/config.json`, or `.agents/safelatch.json` files (including `$GEMINI_HOME` / `$PLUGIN_ROOT` / `$PLUGIN_DATA` token expansion).
+- **Cross-Shell Parsing**: Unwraps nested `sh -c`, `bash -c`, `cmd /c`, `powershell -Command`, Base64 `-EncodedCommand`, `$()` substitutions, and Windows PowerShell `Remove-Item -Recurse -Force` / `irm ... | iex` pipelines.
+- **Preserves Antigravity's Native UX (`passDecision: "ask"`)**: In Antigravity's `PreToolUse` protocol, returning `{}` is treated as a hard `deny`. SafeLatch defaults unflagged calls to `"decision": "ask"` so your native **"Always Allow"** permission flow keeps working untouched (see [Hook Protocol Notes](docs/hook-protocol-notes.md)).
 
 ---
 
-## Quick Install
+## Comparison
 
-**Windows (PowerShell):**
-```powershell
-irm https://raw.githubusercontent.com/q18270781127-ai/agy-guard/main/install.ps1 | iex
-```
+| Capability | Antigravity Sandbox + `/rewind` | `cc-safety-net` | Static Skill Scanners | **SafeLatch (`v0.2.0`)** |
+| :--- | :---: | :---: | :---: | :---: |
+| **10s zero-install Capability & Network X-Ray + SARIF 2.1.0** | — | — | Partial | **Yes** |
+| **Shell-aware file rewind (`sed -i`, `>`, `tee`, `Set-Content`)** | Misses shell (`#851`) | — | — | **Yes** |
+| **Cross-shell (`sh` / `cmd` / PowerShell) + `G004` self-defense** | Native hooks | Yes | — | **Yes** |
+| **Preserves native `Always Allow` + Zero deps / Zero network** | Built-in | Partial | Varies | **Yes** |
 
-**macOS / Linux:**
-```bash
-curl -fsSL https://raw.githubusercontent.com/q18270781127-ai/agy-guard/main/install.sh | sh
-```
-
-**From a local clone:**
-```bash
-git clone https://github.com/q18270781127-ai/agy-guard.git
-cd agy-guard
-node scripts/install.mjs install
-```
-
-Uninstall cleanly at any time:
-```bash
-node scripts/install.mjs uninstall
-```
+See [COMPARISONS.md](COMPARISONS.md) for architecture trade-offs and guidance on running SafeLatch alongside `cc-safety-net` or Antigravity Strict Mode.
 
 ---
 
-## Demo Walkthrough
+## Non-Goals
 
-```text
-$ agy-guard check "rm -rf /"
-DENY [G001]: [agy-guard][Rule G001] Catastrophic recursive delete targeting root, home, system, or workspace root ...
-
-$ agy-guard snapshots
-20261129T063015123Z_7  2026-11-29T06:30:15.123Z  edit_file  (1 file(s))
-
-$ agy-guard diff 20261129T063015123Z_7
---- snapshot/src/app.ts
-+++ workspace/src/app.ts
--export const port = 3000;
-+export const port = 9999;
-
-$ agy-guard restore 20261129T063015123Z_7 --yes
-
-$ agy-guard audit
-[A 100/100] agy-fast (...)
-  - Clean (0 findings)
-```
+- **Not a kernel sandbox**: Complements OS containers and Antigravity Terminal Sandbox rather than replacing syscall isolation.
+- **Not an LLM prompt-injection firewall**: Deterministically checks static rule/skill markdown and gates concrete tool calls without calling any model or cloud API.
+- **Never phones home**: `src/` and `dist/` contain zero runtime dependencies and zero network/subprocess imports.
 
 ---
 
-## Guard Rules (`G001`–`G106`)
+## Rule & Configuration Reference
 
-| Rule | Decision | Scope |
+<details>
+<summary><strong>Runtime Guard Rules (<code>G001</code>–<code>G004</code>, <code>G101</code>–<code>G106</code>)</strong></summary>
+
+| Rule ID | Default Decision | Scope |
 | :--- | :--- | :--- |
-| `G001` | `deny` | Recursive delete (`rm -rf`, `Remove-Item -Recurse -Force`, `rd /s /q`, `del /s /q`) targeting `/`, `~`, drive root, OS critical dirs, workspace root, or `..` escape |
-| `G002` | `deny` | Disk format or raw block-device writes (`mkfs`, `format`, `dd of=/dev/...`, `diskpart`) |
-| `G003` | `deny` | Fork bomb patterns |
-| `G101` | `force_ask` | Destructive Git commands (`git reset --hard`, `git clean -f`, `git push --force`, `git checkout -- .`, `git branch -D main`) |
-| `G102` | `force_ask` | Download-to-shell pipes (`curl \| sh`, `wget \| bash`, `irm \| iex`, `Invoke-Expression`) |
-| `G103` | `force_ask` | Accessing sensitive credential paths (`~/.ssh`, `.env`, `.aws/credentials`, `.npmrc`, `id_rsa*`, `.agents/hooks.json`) |
-| `G104` | `force_ask` | Recursive permissive `chmod -R 777` / `a+rwx` |
-| `G105` | `force_ask` | Recursive deletion scoped inside the workspace |
-| `G106` | `force_ask` | File write/edit targeting sensitive files or outside workspace/artifact roots |
+| `G001` | `deny` *(non-overridable by workspace)* | Recursive delete targeting `/`, `~`, system dirs, drive root, or workspace root |
+| `G002` | `deny` *(non-overridable)* | Raw disk formatting (`mkfs*`, `diskpart`, `format X:`, `dd of=/dev/*`) |
+| `G003` | `deny` *(non-overridable)* | Shell fork bomb patterns |
+| `G004` | `deny` *(non-overridable)* | Self-tampering: `agy plugin disable safelatch`, `safelatch uninstall`, or mutating guard plugin/config files |
+| `G101` | `force_ask` | Destructive Git ops (`reset --hard`, `clean -f`, `push --force` without lease, `checkout .`, `branch -D main`) |
+| `G102` | `force_ask` | Remote download piped into shell/evaluator (`curl \| sh`, `irm \| iex`, process substitution) |
+| `G103` | `force_ask` | Command accesses credentials (`.env`, `.ssh`, `.aws`, `.npmrc`) or general `.agents/hooks.json` configs |
+| `G104` | `force_ask` | Overly permissive `chmod -R 777` / `a+rwx` |
+| `G105` | `force_ask` | Scoped recursive delete inside workspace |
+| `G106` | `force_ask` | File write/edit targets sensitive file or path outside workspace/artifact roots |
 
----
+</details>
 
-## Offline Audit Rules (`A001`–`A009`)
+<details>
+<summary><strong>Offline Security & Capability X-Ray Rules (<code>A001</code>–<code>A009</code>)</strong></summary>
 
-| Rule | Severity | What It Checks |
+| Rule ID | Severity | What It Detects |
 | :--- | :--- | :--- |
-| `A001` | `critical` | Hook downloads and executes remote payloads |
-| `A002` | `critical` | Obfuscated execution (`base64 -d \| sh`, `eval(atob`, `-EncodedCommand`, `FromBase64String`) |
-| `A003` | `high` | Hook or MCP command references credential/SSH paths |
-| `A004` | `medium` | Unpinned remote MCP URL or dynamic `@latest` runner (`npx -y` / `uvx`) |
-| `A005` | `high` | Hardcoded API tokens (`ghp_`, `sk-`, `AKIA`, `AIza`, `xox...`) in configs |
-| `A006` | `high` | Prompt-injection override phrases or hidden zero-width/bidi Unicode in `rules/` or `skills/` |
-| `A007` | `high` | `PreToolUse` hook script unconditionally hardcoded to `"decision": "allow"` |
-| `A008` | `medium` | Unaudited executable binary bundled inside a plugin directory |
-| `A009` | `info` | Missing `LICENSE` or `repository` metadata |
+| `A001` | `critical` | Remote download piped into shell or `eval` inside hooks/scripts |
+| `A002` | `critical` | Obfuscated base64 / `-EncodedCommand` / `atob` execution |
+| `A003` | `high` | Hardcoded local credential or SSH key paths |
+| `A004` | `high` / `medium` | Plaintext remote `http://`/`ws://` (`high`), raw IP or ephemeral tunnel (`medium`), or unpinned `npx -y`/`@latest`/`uvx` (`medium`). Standard `https://` gets 0 penalty. |
+| `A005` | `high` | Hardcoded GitHub/OpenAI/AWS/Google/Slack/npm tokens or PEM keys |
+| `A006` | `high` | Prompt-injection overrides or hidden zero-width/bidi Unicode in rules/skills |
+| `A007` | `high` | Static `PreToolUse` hook hardcoding `"decision": "allow"` without checks |
+| `A008` | `medium` / `low` | Bundled native binaries (`.exe`/`.dll`/ELF/Mach-O) or >1 MB unreadable scripts |
+| `A009` | `info` | Missing `LICENSE` or `repository` provenance metadata on standalone plugins |
 
-Run `agy-guard audit --json`, `agy-guard audit --md`, or `agy-guard audit --fail-on high` in CI.
+</details>
 
----
+<details>
+<summary><strong>CLI Commands, MCP Tools & Configuration Precedence</strong></summary>
 
-## Configuration
+```bash
+# 1. Security & Capability X-Ray
+safelatch audit [--path <dir>] [--workspace <dir>] [--json|--md|--sarif] [--fail-on <severity>]
 
-Precedence: `<workspace>/.agents/agy-guard.json` > `$PLUGIN_DATA/config.json` (fallback `~/.agy-guard/config.json`) > defaults.
+# 2. Shell-Aware Snapshots & Rewind
+safelatch snapshots [--workspace <dir>] [--json]
+safelatch diff <snapshot-id> [--workspace <dir>]
+safelatch restore <snapshot-id> [--file <rel>] [--dry-run] [--yes]
 
-```json
-{
-  "mode": "enforce",
-  "passDecision": "ask",
-  "lang": "auto",
-  "allowRules": [],
-  "allowCommands": ["rm -rf dist/"],
-  "snapshot": {
-    "enabled": true,
-    "maxFileBytes": 5242880,
-    "maxSnapshotBytes": 52428800,
-    "maxTotalBytes": 1073741824,
-    "retentionDays": 7
-  }
-}
+# 3. Guard Dry-Run & Plugin Management
+safelatch check "<command>" [--json]
+safelatch install [--config <dir>] [--skip-enable]
+safelatch uninstall [--config <dir>]
+safelatch status
 ```
 
-- `mode`: `"enforce"` (default), `"ask-only"` (downgrades `deny` to `force_ask`), `"monitor"` (logs only), `"off"`.
-- `passDecision`: `"ask"` (default — preserves Antigravity's native Always Allow prompt flow) or `"allow"`.
+- **Read-only MCP tools (`safelatch_guard`)**: `safelatch_audit`, `safelatch_snapshots`, `safelatch_diff`, `safelatch_check` (legacy `agy_guard_*` tool calls remain supported as aliases).
+- **Config precedence**: Defaults → Global (`$PLUGIN_DATA/config.json` or `~/.safelatch/config.json`, fallback `~/.agy-guard/config.json`) → Workspace (`.agents/safelatch.json`, fallback `.agents/agy-guard.json`). Workspace configs **cannot** set `mode: "off"`, `mode: "monitor"`, `passDecision: "allow"`, `snapshot.enabled: false`, or allowlist `G001`–`G004`.
 
----
+</details>
 
-## MCP Tools
+## Security & License
 
-`agy-guard` exposes 4 read-only MCP tools (`restore` is intentionally CLI-only):
-- `agy_guard_check`
-- `agy_guard_audit`
-- `agy_guard_snapshots`
-- `agy_guard_diff`
-
----
-
-## Security & Protocol Notes
-
-- See [SECURITY.md](./SECURITY.md) for our threat model and fail-open rationale.
-- See [docs/hook-protocol-notes.md](./docs/hook-protocol-notes.md) for verified Antigravity 2.0 `PreToolUse` measurements.
+- See [SECURITY.md](SECURITY.md) for the security model, supply-chain SHA pinning policy, and private vulnerability disclosure.
+- Licensed under the [MIT License](LICENSE).

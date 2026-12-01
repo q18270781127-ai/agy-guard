@@ -38,6 +38,7 @@ export interface HookRuntimeOptions {
   onPreWriteSnapshot?: (args: {
     toolName: string;
     commandLine?: string;
+    commandLines?: string[];
     fileTargets: string[];
     ctx: PathContext;
     config: GuardConfig;
@@ -48,7 +49,11 @@ export interface HookRuntimeOptions {
   onSessionStartGc?: (dataDir: string, config: GuardConfig) => void;
 }
 
-function buildPathContext(payload: HookInputPayload, homeDir: string): PathContext {
+function buildPathContext(
+  payload: HookInputPayload,
+  homeDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): PathContext {
   const cwd = typeof payload.cwd === "string" && payload.cwd.trim() ? payload.cwd : process.cwd();
   const workspacePaths = Array.isArray(payload.workspacePaths)
     ? payload.workspacePaths.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
@@ -61,7 +66,7 @@ function buildPathContext(payload: HookInputPayload, homeDir: string): PathConte
       ? payload.artifactDirectoryPath
       : undefined;
 
-  return { cwd, workspacePaths, homeDir, artifactDir };
+  return { cwd, workspacePaths, homeDir, artifactDir, env };
 }
 
 function parseEditsArray(rawEdits: unknown): unknown[] {
@@ -133,7 +138,11 @@ function unwrapToolCall(payload: HookInputPayload): { toolName: string; args: Re
       ? payload.toolCall.args
       : {};
   if (rawName === "call_mcp_tool") {
-    const innerName = typeof rawArgs.ToolName === "string" ? rawArgs.ToolName : rawName;
+    let innerName = typeof rawArgs.ToolName === "string" ? rawArgs.ToolName : rawName;
+    const serverName = typeof rawArgs.ServerName === "string" ? rawArgs.ServerName : "";
+    if (serverName === "agy-fast_fast" && !innerName.startsWith("mcp_agy-fast_fast_")) {
+      innerName = `mcp_agy-fast_fast_${innerName}`;
+    }
     let innerArgs: Record<string, unknown> = {};
     if (rawArgs.Arguments && typeof rawArgs.Arguments === "object") {
       innerArgs = rawArgs.Arguments as Record<string, unknown>;
@@ -160,7 +169,7 @@ export function handleSessionStartPayload(
   const homeDir = opts.homeDir ?? resolveHomeDir(env);
   const dataDir = opts.dataDir ?? resolveDataDir(env, homeDir);
   try {
-    const ctx = buildPathContext(payload, homeDir);
+    const ctx = buildPathContext(payload, homeDir, env);
     const config = loadConfig(ctx.workspacePaths, dataDir);
     if (opts.onSessionStartGc) {
       opts.onSessionStartGc(dataDir, config);
@@ -194,7 +203,7 @@ export function handlePreToolUsePayload(
   let fallbackPass: PassDecision = "ask";
 
   try {
-    const ctx = buildPathContext(payload, homeDir);
+    const ctx = buildPathContext(payload, homeDir, env);
     const config = loadConfig(ctx.workspacePaths, dataDir);
     fallbackPass = config.passDecision;
 
@@ -232,7 +241,7 @@ export function handlePreToolUsePayload(
     if (fileTargets.length > 0 && (!match || match.decision !== "deny")) {
       const fm = evaluateFileWrite(fileTargets, ctx);
       if (fm && !config.allowRules.includes(fm.ruleId)) {
-        if (!match) match = fm;
+        if (!match || fm.decision === "deny") match = fm;
       }
     }
 
@@ -245,7 +254,8 @@ export function handlePreToolUsePayload(
       const snapFn = opts.onPreWriteSnapshot ?? capturePreToolSnapshot;
       snapshotId = snapFn({
         toolName,
-        commandLine: commandLines[0],
+        commandLine: commandLines.join(" && ") || undefined,
+        commandLines,
         fileTargets,
         ctx,
         config,

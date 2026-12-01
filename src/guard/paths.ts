@@ -9,6 +9,7 @@ export interface PathContext {
   homeDir: string;
   artifactDir?: string;
   platform?: GuardPlatform;
+  env?: Record<string, string | undefined>;
 }
 
 export interface SensitivePathResult {
@@ -103,14 +104,37 @@ export function expandPathTokens(raw: string, ctx: PathContext): string {
   let s = raw.trim().replace(/^['"]|['"]$/g, "");
   if (!s) return s;
 
+  const geminiHome = ctx.env?.GEMINI_HOME?.trim() || api.join(ctx.homeDir, ".gemini");
+  const pluginRoot = ctx.env?.PLUGIN_ROOT?.trim();
+  const pluginData = ctx.env?.PLUGIN_DATA?.trim();
+
   s = s
     .replace(/\$\{HOME\}/gi, ctx.homeDir)
     .replace(/\$HOME\b/gi, ctx.homeDir)
     .replace(/\$env:USERPROFILE\b/gi, ctx.homeDir)
     .replace(/%USERPROFILE%/gi, ctx.homeDir)
     .replace(/\$env:HOME\b/gi, ctx.homeDir)
+    .replace(/\$\{GEMINI_HOME\}/gi, geminiHome)
+    .replace(/\$GEMINI_HOME\b/gi, geminiHome)
+    .replace(/\$env:GEMINI_HOME\b/gi, geminiHome)
+    .replace(/%GEMINI_HOME%/gi, geminiHome)
     .replace(/\$\{PWD\}/gi, ctx.cwd)
     .replace(/\$PWD\b/gi, ctx.cwd);
+
+  if (pluginRoot) {
+    s = s
+      .replace(/\$\{PLUGIN_ROOT\}/gi, pluginRoot)
+      .replace(/\$PLUGIN_ROOT\b/gi, pluginRoot)
+      .replace(/\$env:PLUGIN_ROOT\b/gi, pluginRoot)
+      .replace(/%PLUGIN_ROOT%/gi, pluginRoot);
+  }
+  if (pluginData) {
+    s = s
+      .replace(/\$\{PLUGIN_DATA\}/gi, pluginData)
+      .replace(/\$PLUGIN_DATA\b/gi, pluginData)
+      .replace(/\$env:PLUGIN_DATA\b/gi, pluginData)
+      .replace(/%PLUGIN_DATA%/gi, pluginData);
+  }
 
   s = stripWinDeviceAndAds(s, platform);
 
@@ -352,6 +376,8 @@ export function isSensitivePath(raw: string, ctx: PathContext): SensitivePathRes
   if (
     lower.endsWith("/.agents/hooks.json") ||
     lower === ".agents/hooks.json" ||
+    lower.endsWith("/.agents/safelatch.json") ||
+    lower === ".agents/safelatch.json" ||
     lower.endsWith("/.agents/agy-guard.json") ||
     lower === ".agents/agy-guard.json" ||
     lower.endsWith("/.agents/mcp_config.json") ||
@@ -361,9 +387,56 @@ export function isSensitivePath(raw: string, ctx: PathContext): SensitivePathRes
     base === ".mcp.json" ||
     base === "mcp.json" ||
     lower.includes("/.gemini/config/") ||
+    lower.endsWith("/.safelatch/config.json") ||
     lower.endsWith("/.agy-guard/config.json")
   ) {
     return { matched: true, label: "agent/guard/MCP config" };
+  }
+
+  return { matched: false };
+}
+
+export function isGuardSelfTamperPath(raw: string, ctx: PathContext): SensitivePathResult {
+  const cleaned = raw.trim().replace(/^['"]|['"]$/g, "").replace(/^[<>@]+/, "");
+  if (!cleaned) return { matched: false };
+
+  const platform = inferPlatform(ctx);
+  const api = getPathApi(platform);
+  const resolved = resolveTargetPath(cleaned, ctx);
+  if (!resolved) return { matched: false };
+
+  const geminiHome = ctx.env?.GEMINI_HOME?.trim() || api.join(ctx.homeDir, ".gemini");
+  const guardedPluginRoots = [
+    resolveTargetPath(api.join(geminiHome, "config", "plugins", "safelatch"), ctx),
+    resolveTargetPath(api.join(geminiHome, "config", "plugins", "agy-guard"), ctx),
+  ];
+  for (const pluginRoot of guardedPluginRoots) {
+    if (isInsideRoot(resolved, pluginRoot, platform)) {
+      return { matched: true, label: "installed SafeLatch plugin directory" };
+    }
+  }
+
+  const guardedConfigFiles: string[] = [
+    resolveTargetPath(api.join(ctx.homeDir, ".safelatch", "config.json"), ctx),
+    resolveTargetPath(api.join(ctx.homeDir, ".agy-guard", "config.json"), ctx),
+    resolveTargetPath(api.join(geminiHome, "antigravity", "plugin_data", "safelatch", "config.json"), ctx),
+    resolveTargetPath(api.join(geminiHome, "antigravity", "plugin_data", "agy-guard", "config.json"), ctx),
+  ];
+  if (ctx.env?.PLUGIN_DATA?.trim()) {
+    guardedConfigFiles.push(resolveTargetPath(api.join(ctx.env.PLUGIN_DATA.trim(), "config.json"), ctx));
+  }
+
+  const wsRoots = ctx.workspacePaths.length > 0 ? ctx.workspacePaths : [ctx.cwd];
+  for (const ws of wsRoots) {
+    guardedConfigFiles.push(resolveTargetPath(api.join(ws, ".agents", "safelatch.json"), ctx));
+    guardedConfigFiles.push(resolveTargetPath(api.join(ws, ".agents", "agy-guard.json"), ctx));
+  }
+
+  const normResolved = normalizeForCompare(resolved, platform);
+  for (const cfgFile of guardedConfigFiles) {
+    if (normResolved === normalizeForCompare(cfgFile, platform)) {
+      return { matched: true, label: "SafeLatch configuration file" };
+    }
   }
 
   return { matched: false };

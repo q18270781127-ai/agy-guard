@@ -11,19 +11,19 @@ const entrypoints = [
   {
     in: path.join(rootDir, "src", "hook", "main.ts"),
     out: path.join(distDir, "hook.mjs"),
-    banner: "// agy-guard Hook Entrypoint (bundled zero-dependency ESM)\n",
+    banner: "// SafeLatch Hook Entrypoint (bundled zero-dependency ESM)\n",
     executable: false,
   },
   {
     in: path.join(rootDir, "src", "mcp", "server.ts"),
     out: path.join(distDir, "mcp-server.mjs"),
-    banner: "#!/usr/bin/env node\n// agy-guard MCP Stdio Server (bundled zero-dependency ESM)\n",
+    banner: "#!/usr/bin/env node\n// SafeLatch MCP Stdio Server (bundled zero-dependency ESM)\n",
     executable: true,
   },
   {
     in: path.join(rootDir, "src", "cli", "main.ts"),
     out: path.join(distDir, "cli.mjs"),
-    banner: "#!/usr/bin/env node\n// agy-guard CLI (bundled zero-dependency ESM)\n",
+    banner: "#!/usr/bin/env node\n// SafeLatch CLI (bundled zero-dependency ESM)\n",
     executable: true,
   },
 ];
@@ -49,4 +49,15 @@ for (const entry of entrypoints) {
   const stat = await fs.stat(entry.out);
   const rel = path.relative(rootDir, entry.out);
   console.log(`Built ${rel} (${(stat.size / 1024).toFixed(1)} KB)`);
+}
+
+if (process.platform !== "win32") {
+  for (const scriptRel of ["scripts/hook.mjs", "scripts/install.mjs", "install.sh"]) {
+    const scriptPath = path.join(rootDir, scriptRel);
+    try {
+      await fs.chmod(scriptPath, 0o755);
+    } catch {
+      // Ignore missing optional helper scripts
+    }
+  }
 }

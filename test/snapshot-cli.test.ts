@@ -298,3 +298,100 @@ test("diffSnapshot produces compact LCS unified diff without shifting tail lines
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("snapshot captures shell redirections, sed -i, perl -i (not -I), tee, cp, Set-Content, and apply_edits+verify", () => {
+  const { tmp, ws, dataDir, ctx } = makeTempWorkspace();
+  try {
+    fs.mkdirSync(path.join(ws, "src"), { recursive: true });
+    fs.writeFileSync(path.join(ws, "src", "app.ts"), "const mode = 'prod';\n", "utf8");
+    fs.writeFileSync(path.join(ws, "src", "bsd.ts"), "const bsd = 1;\n", "utf8");
+    fs.writeFileSync(path.join(ws, "src", "pl.ts"), "const pl = 1;\n", "utf8");
+    fs.writeFileSync(path.join(ws, "src", "verify.ts"), "const v = 1;\n", "utf8");
+    fs.writeFileSync(path.join(ws, "src", "hunk.ts"), "const h = 1;\n", "utf8");
+    fs.writeFileSync(path.join(ws, "small.txt"), "keep\n", "utf8");
+    fs.writeFileSync(path.join(ws, "big.bin"), Buffer.alloc(1024, 65));
+
+    // Redirection overwrite + brand-new shell file creation (existed: false)
+    const redirId = capturePreToolSnapshot({
+      toolName: "run_command",
+      commandLine: "echo hacked > src/app.ts && echo artifact > new-shell.txt",
+      fileTargets: [],
+      ctx,
+      config: DEFAULT_CONFIG,
+      dataDir,
+      stepIdx: 20,
+    });
+    assert.ok(redirId);
+    fs.writeFileSync(path.join(ws, "src", "app.ts"), "hacked\n", "utf8");
+    fs.writeFileSync(path.join(ws, "new-shell.txt"), "artifact\n", "utf8");
+    restoreSnapshot(ws, dataDir, redirId, { dryRun: false });
+    assert.equal(fs.readFileSync(path.join(ws, "src", "app.ts"), "utf8"), "const mode = 'prod';\n");
+    assert.equal(fs.existsSync(path.join(ws, "new-shell.txt")), false);
+
+    // GNU sed -i, BSD sed -i '', Perl -pi (vs -Ilib), tee, cp, PowerShell Set-Content
+    const shellId = capturePreToolSnapshot({
+      toolName: "run_command",
+      commandLine:
+        "sed -i 's/prod/dev/' src/app.ts && sed -i '' 's/1/2/' src/bsd.ts && " +
+        "perl -pi -e 's/1/2/' src/pl.ts && tee log.txt && cp src/app.ts copy.ts && Set-Content -Path ps.txt -Value hi",
+      fileTargets: [],
+      ctx,
+      config: DEFAULT_CONFIG,
+      dataDir,
+      stepIdx: 21,
+    });
+    assert.ok(shellId);
+    const snapFiles = listSnapshots(ws, dataDir)[0]!.files.map((f) => f.rel);
+    for (const rel of ["src/app.ts", "src/bsd.ts", "src/pl.ts", "log.txt", "copy.ts", "ps.txt"]) {
+      assert.ok(snapFiles.includes(rel), `Expected ${rel} in ${snapFiles.join(", ")}`);
+    }
+
+    // perl -Ilib must NOT be mistaken for -i
+    const perlInclude = capturePreToolSnapshot({
+      toolName: "run_command",
+      commandLine: "perl -Ilib script.pl src/pl.ts",
+      fileTargets: [],
+      ctx,
+      config: DEFAULT_CONFIG,
+      dataDir,
+      stepIdx: 22,
+    });
+    assert.equal(perlInclude, undefined);
+
+    // apply_edits captures BOTH hunks fileTargets and verify shell targets
+    const comboId = capturePreToolSnapshot({
+      toolName: "mcp_agy-fast_fast_apply_edits",
+      fileTargets: [path.join(ws, "src", "hunk.ts")],
+      commandLine: "sed -i 's/1/9/' src/verify.ts",
+      commandLines: ["sed -i 's/1/9/' src/verify.ts"],
+      ctx,
+      config: DEFAULT_CONFIG,
+      dataDir,
+      stepIdx: 23,
+    });
+    assert.ok(comboId);
+    const comboFiles = listSnapshots(ws, dataDir).find((s) => s.id === comboId)!.files.map((f) => f.rel);
+    assert.ok(comboFiles.includes("src/hunk.ts"));
+    assert.ok(comboFiles.includes("src/verify.ts"));
+
+    // Per-target skip isolation: oversized big.bin skipped while small.txt is still captured
+    const smallLimitCfg = {
+      ...DEFAULT_CONFIG,
+      snapshot: { ...DEFAULT_CONFIG.snapshot, maxFileBytes: 100 },
+    };
+    const isoId = capturePreToolSnapshot({
+      toolName: "run_command",
+      commandLine: "rm big.bin small.txt",
+      fileTargets: [],
+      ctx,
+      config: smallLimitCfg,
+      dataDir,
+      stepIdx: 24,
+    });
+    assert.ok(isoId);
+    const isoFiles = listSnapshots(ws, dataDir).find((s) => s.id === isoId)!.files.map((f) => f.rel);
+    assert.deepEqual(isoFiles, ["small.txt"]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -1,12 +1,36 @@
 # Changelog
 
-All notable changes to `agy-guard` will be documented in this file.
+All notable changes to `SafeLatch` (`safelatch`, formerly `agy-guard`) will be documented in this file.
 
-## [0.1.0] - 2026-11-29
+## [0.2.0] - 2026-11-30
+
+### Changed & Rebranded
+- **Rebranded `agy-guard` -> `SafeLatch` (`safelatch`)** under `https://github.com/safelatch-dev/safelatch`, eliminating ecosystem namespace collisions and aligning with Google Antigravity's `displayName` and `agy plugin validate --strict` rules (`$schema`, 1:1 `icon`, 3 `suggestedPrompts`, clean `mcp_config.json` without duplicate `PLUGIN_ROOT`/`PLUGIN_DATA` env vars).
+- **Refocused 3-Layer Defense UX**: Front door now leads with **(1) 10s Zero-Install Security & Capability X-Ray (`audit`)**, **(2) Shell-Aware Pre-Write Snapshot Rewind (`snapshots/diff/restore`)**, and **(3) Cross-Shell & Self-Defending Runtime Guard (`PreToolUse`)**.
+- **Antigravity Installer & Legacy Coexistence**: Added native `npx -y safelatch@0.2.0 install` support alongside `agy plugin install`; installer automatically migrates/removes legacy `plugins/agy-guard` hook registration so hooks never double-fire, while `safelatch` continues reading legacy `.agents/agy-guard.json` configs and `~/.agy-guard/snapshots` history.
+- **Cleaner `hooks.json` Entrypoint**: Replaced inline `node -e` one-liner with `node ./scripts/hook.mjs` wrapper (verified `0755`, fail-safe `ask`/`{}` fallback, and followed by the static auditor so `dist/hook.mjs` is always inspected).
+
+### Added
+- **Multi-Host Discovery & Capability X-Ray**: `safelatch audit` now targets explicit Antigravity (`~/.gemini/config`, `.agents`), Claude Code (`~/.claude`, `.mcp.json`, `.claude/`), and Cursor (`~/.cursor`, `.cursor/`, `.cursorrules`) config files cleanly (without walking caches) and outputs a **Capabilities & Network X-Ray** (`hookEvents`, `mcpLocalServers`, `mcpRemoteEndpoints`, `skillsCount`, `rulesCount`).
+- **JSONC Parsing & Refined `A004`**: Added zero-dependency string-aware JSONC comment/trailing-comma parsing; stopped penalizing standard `https://` MCP endpoints while flagging plaintext remote `http://`/`ws://` (`high`), raw IPs/ephemeral tunnels (`medium`), and unpinned `npx -y` / `@latest` / `uvx` runners (`medium`).
+- **SARIF 2.1.0 Export & Composite GitHub Action**: Added `--sarif` (`format: "sarif"`) and root `action.yml` (`uses: safelatch-dev/safelatch@v0.2.0`) for GitHub Code Scanning integration.
+- **MCP Registry Packaging**: Added `server.json` and `package.json` `"mcpName": "io.github.safelatch-dev/safelatch"`.
+- **Shell-Aware Pre-Write Snapshots (Fixing `google-antigravity#851`)**: Expanded pre-tool snapshots to capture shell output redirections (`>`/`>>`/`&>`/`*>`), GNU/BSD `sed -i`, case-sensitive `perl -i`, `tee`, `cp`/`Copy-Item`, PowerShell `Set-Content`/`Add-Content`/`Out-File`, `mcp_agy-fast_fast_run_checks`, and `apply_edits` `verify` shell targets (including `existed: false` cleanup for shell-created files).
+- **Targeted Self-Defense Rule `G004` (`deny`)**: Non-downgradable protection blocking `agy plugin disable safelatch`, `safelatch uninstall`, and mutating writes/deletes targeting installed guard plugins or guard config files, with `$GEMINI_HOME` / `$PLUGIN_ROOT` / `$PLUGIN_DATA` expansion.
+- **Supply-Chain Hardening**: Pinned every workflow `uses:` reference to immutable 40-character Commit SHAs and added `.github/workflows/scorecard.yml`, tightened `.github/dependabot.yml`, `.gitattributes` `linguist-documentation` markers, and `COMPARISONS.md`.
+
+### Fixed
+- Merged `fileTargets` and `commandLines` in `capturePreToolSnapshot` so combined `apply_edits` + `verify` calls snapshot both code edits and verify shell mutations.
+- Preserved sibling snapshot targets when a single sibling exceeds `maxFileBytes`.
+- Replaced `"plugin root"` fallback file label on `A009` with valid `"plugin.json"`.
+
+---
+
+## [0.1.0] - 2026-11-29 (as `agy-guard`)
 
 ### Added
 - **Runtime Guard (`PreToolUse` Hook)**: Deterministic rules `G001`–`G003` (`deny`) and `G101`–`G106` (`force_ask`) covering `sh`/`bash`/`cmd`/PowerShell destructive commands, download-to-shell pipes, credential paths, and out-of-workspace file writes.
 - **Pre-Write Snapshot & Restore**: Content-addressed `sha256` blob store with Windows-safe IDs, strict quotas (5 MB/file, 50 MB/snapshot, 1 GB total, 7-day TTL), and CLI `snapshots`, `diff`, `restore` (with pre-restore safety backup).
-- **Offline Plugin & Config Security Auditor**: Read-only rules `A001`–`A009` scanning Antigravity `plugin.json`, `hooks.json`, global and per-plugin `mcp_config.json`, `rules/*.md`, `skills/**/SKILL.md`, and referenced hook scripts with A–F grading and `--json` / `--md` / `--fail-on`.
-- **Zero-Dep MCP Server & Installers**: Hand-written stdio JSON-RPC server exposing 4 read-only `agy_guard_*` tools plus cross-platform `install.ps1` and `install.sh`.
-- **Bilingual Support**: English and Simplified Chinese (`lang: "auto" | "en" | "zh"`) messages and documentation.
+- **Offline Plugin & Config Security Auditor**: Read-only rules `A001`–`A009` with A–F grading and `--json` / `--md` / `--fail-on`.
+- **Zero-Dep MCP Server & Installers**: Hand-written stdio JSON-RPC server plus cross-platform installers.
+- **Bilingual Support**: English and Simplified Chinese (`lang: "auto" | "en" | "zh"`).

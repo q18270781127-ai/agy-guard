@@ -1,11 +1,13 @@
 import { isSegmentAllowlisted, type GuardConfig } from "../config.js";
 import {
+  isGuardSelfTamperPath,
   isInsideAllowedWriteRoots,
   isRootOrCriticalSystemPath,
   isSensitivePath,
   type PathContext,
 } from "./paths.js";
 import { parseShellCommands, type ParsedCommand } from "./shell-parse.js";
+import { extractDeleteCommandTargets, extractShellMutationTargets } from "./shell-targets.js";
 
 export type GuardDecision = "deny" | "force_ask";
 
@@ -85,23 +87,80 @@ function isRecursiveDeleteCmd(cmd: ParsedCommand): boolean {
 }
 
 function extractDeleteTargets(cmd: ParsedCommand): string[] {
-  const targets: string[] = [];
-  for (const arg of cmd.args) {
-    const pathParam = /^-(?:path|literalpath):(.+)$/i.exec(arg);
-    if (pathParam?.[1]) {
-      targets.push(pathParam[1]);
-      continue;
-    }
-    if (arg.startsWith("-")) continue;
+  return extractDeleteCommandTargets(cmd);
+}
+
+function checkSelfTamperCommand(cmd: ParsedCommand, ctx: PathContext): GuardMatch | null {
+  const exe = cmd.executable;
+  const posLower = cmd.positionals.map((p) => p.toLowerCase());
+
+  if (exe === "agy" && posLower[0] === "plugin") {
+    const action = posLower[1];
+    const targetPlugin = posLower[2];
     if (
-      (cmd.executable === "rd" || cmd.executable === "rmdir" || cmd.executable === "del" || cmd.executable === "erase") &&
-      /^\/([a-zA-Z?]{1,4})$/.test(arg)
+      (action === "disable" || action === "uninstall" || action === "remove") &&
+      (targetPlugin === "safelatch" || targetPlugin === "agy-guard")
     ) {
-      continue;
+      return {
+        decision: "deny",
+        ruleId: "G004",
+        summaryKey: "G004",
+        detail: `CLI command "${exe} plugin ${action} ${targetPlugin}" attempts to disable runtime protection`,
+      };
     }
-    targets.push(arg);
   }
-  return targets;
+
+  if ((exe === "safelatch" || exe === "agy-guard") && posLower[0] === "uninstall") {
+    return {
+      decision: "deny",
+      ruleId: "G004",
+      summaryKey: "G004",
+      detail: `CLI command "${exe} uninstall" attempts to remove runtime protection`,
+    };
+  }
+
+  if ((exe === "npx" || exe === "npm" || exe === "pnpx" || exe === "bunx") && posLower.includes("uninstall")) {
+    const mentionsGuard = posLower.some(
+      (p) => p === "safelatch" || p.startsWith("safelatch@") || p === "agy-guard" || p.startsWith("agy-guard@"),
+    );
+    if (mentionsGuard) {
+      return {
+        decision: "deny",
+        ruleId: "G004",
+        summaryKey: "G004",
+        detail: `CLI command "${exe}" attempts to uninstall SafeLatch`,
+      };
+    }
+  }
+
+  if (exe === "node" && posLower.includes("uninstall")) {
+    const mentionsInstaller = posLower.some(
+      (p) => p.endsWith("install.mjs") || p.endsWith("cli.mjs"),
+    );
+    if (mentionsInstaller) {
+      return {
+        decision: "deny",
+        ruleId: "G004",
+        summaryKey: "G004",
+        detail: "Node script command attempts to uninstall SafeLatch",
+      };
+    }
+  }
+
+  const mutations = extractShellMutationTargets(cmd, ctx);
+  for (const target of [...mutations.deletes, ...mutations.writes, ...mutations.metaChanges]) {
+    const tamper = isGuardSelfTamperPath(target, ctx);
+    if (tamper.matched) {
+      return {
+        decision: "deny",
+        ruleId: "G004",
+        summaryKey: "G004",
+        detail: `command mutates ${tamper.label ?? target} (${target})`,
+      };
+    }
+  }
+
+  return null;
 }
 
 function parseGitSubcommand(args: string[]): { subcommand: string; subArgs: string[]; subFlags: string[]; subPositionals: string[] } | null {
@@ -199,7 +258,11 @@ function checkRedirectionTargets(cmd: ParsedCommand, ctx: PathContext): GuardMat
 function checkSingleCommand(cmd: ParsedCommand, fullCommand: string, ctx: PathContext): GuardMatch | null {
   const exe = cmd.executable;
 
-  // Always check shell redirections (> .env, > .agents/agy-guard.json, > /etc/hosts) on ALL commands
+  // G004: Targeted self-defense against tampering or disabling SafeLatch
+  const selfTamper = checkSelfTamperCommand(cmd, ctx);
+  if (selfTamper) return selfTamper;
+
+  // Check shell redirections (> .env, > .agents/hooks.json, > /etc/hosts) on ALL commands
   const redirMatch = checkRedirectionTargets(cmd, ctx);
   if (redirMatch) return redirMatch;
 
@@ -468,6 +531,15 @@ export function evaluateCommand(
 export function evaluateFileWrite(targetPaths: string[], ctx: PathContext): GuardMatch | null {
   for (const target of targetPaths) {
     if (!target.trim()) continue;
+    const tamper = isGuardSelfTamperPath(target, ctx);
+    if (tamper.matched) {
+      return {
+        decision: "deny",
+        ruleId: "G004",
+        summaryKey: "G004",
+        detail: `writing to ${tamper.label ?? target} (${target})`,
+      };
+    }
     const sens = isSensitivePath(target, ctx);
     if (sens.matched) {
       return {

@@ -39,9 +39,48 @@ const MAX_MCP_BODY_BYTES = 16 * 1024 * 1024;
 
 export const MCP_TOOLS: McpToolDef[] = [
   {
-    name: "agy_guard_check",
+    name: "safelatch_audit",
     description:
-      "Dry-run evaluate a shell command against agy-guard rules without executing it.",
+      "Run a read-only offline security & capability X-Ray audit across Antigravity, Claude Code, and Cursor plugins, hooks, MCP configs, rules, and skills.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Optional specific plugin/repo path to audit." },
+        cwd: { type: "string", description: "Optional workspace root to include project configs." },
+        format: {
+          type: "string",
+          enum: ["table", "json", "md", "sarif"],
+          description: "Output format (default: json).",
+        },
+      },
+    },
+  },
+  {
+    name: "safelatch_snapshots",
+    description: "List pre-write and shell-mutation local file snapshots for a workspace.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cwd: { type: "string", description: "Workspace root path." },
+      },
+    },
+  },
+  {
+    name: "safelatch_diff",
+    description: "Show line diff between a recorded snapshot and current workspace files.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Snapshot ID from safelatch_snapshots." },
+        cwd: { type: "string", description: "Workspace root path." },
+      },
+      required: ["id"],
+    },
+  },
+  {
+    name: "safelatch_check",
+    description:
+      "Dry-run evaluate a shell command against SafeLatch runtime protection rules without executing it.",
     inputSchema: {
       type: "object",
       properties: {
@@ -49,45 +88,6 @@ export const MCP_TOOLS: McpToolDef[] = [
         cwd: { type: "string", description: "Optional workspace directory." },
       },
       required: ["command"],
-    },
-  },
-  {
-    name: "agy_guard_audit",
-    description:
-      "Run a read-only offline security audit on installed Antigravity plugins, hooks, MCP configs, rules, and skills.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        path: { type: "string", description: "Optional specific plugin/repo path to audit." },
-        cwd: { type: "string", description: "Optional workspace root to include .agents/." },
-        format: {
-          type: "string",
-          enum: ["table", "json", "md"],
-          description: "Output format (default: json).",
-        },
-      },
-    },
-  },
-  {
-    name: "agy_guard_snapshots",
-    description: "List pre-write/pre-delete local file snapshots for a workspace.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        cwd: { type: "string", description: "Workspace root path." },
-      },
-    },
-  },
-  {
-    name: "agy_guard_diff",
-    description: "Show line diff between a recorded snapshot and current workspace files.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "string", description: "Snapshot ID from agy_guard_snapshots." },
-        cwd: { type: "string", description: "Workspace root path." },
-      },
-      required: ["id"],
     },
   },
 ];
@@ -103,27 +103,31 @@ export function handleToolCall(
   const cwd = path.resolve(
     typeof args.cwd === "string" && args.cwd.trim() ? args.cwd : runtime.cwd ?? process.cwd(),
   );
+  const normalizedName = name.replace(/^agy_guard_/, "safelatch_");
 
-  if (name === "agy_guard_check") {
+  if (normalizedName === "safelatch_check") {
     const command = typeof args.command === "string" ? args.command.trim() : "";
     if (!command) {
       return { text: "Missing required argument: command", isError: true };
     }
-    const ctx: PathContext = { cwd, workspacePaths: [cwd], homeDir };
+    const ctx: PathContext = { cwd, workspacePaths: [cwd], homeDir, env };
     const config = loadConfig([cwd], dataDir);
     const match = config.mode === "off" ? null : evaluateCommand(command, ctx, config);
     const result = resolveEffectiveDecision(match, config, env);
     return { text: JSON.stringify(result, null, 2) };
   }
 
-  if (name === "agy_guard_audit") {
+  if (normalizedName === "safelatch_audit") {
     const targetPath = typeof args.path === "string" && args.path.trim() ? args.path : undefined;
-    const fmt = args.format === "table" || args.format === "md" ? args.format : "json";
-    const report = runAudit({ path: targetPath, workspacePath: cwd, homeDir });
-    return { text: formatAuditReport(report, fmt, false) };
+    const fmt =
+      args.format === "table" || args.format === "md" || args.format === "sarif"
+        ? args.format
+        : "json";
+    const report = runAudit({ path: targetPath, workspacePath: cwd, homeDir, env });
+    return { text: formatAuditReport(report, fmt, false, targetPath ? path.resolve(targetPath) : cwd) };
   }
 
-  if (name === "agy_guard_snapshots") {
+  if (normalizedName === "safelatch_snapshots") {
     const snaps = listSnapshots(cwd, dataDir).map((s) => ({
       id: s.id,
       createdAt: s.createdAt,
@@ -134,7 +138,7 @@ export function handleToolCall(
     return { text: JSON.stringify(snaps, null, 2) };
   }
 
-  if (name === "agy_guard_diff") {
+  if (normalizedName === "safelatch_diff") {
     const id = typeof args.id === "string" ? args.id.trim() : "";
     if (!id) {
       return { text: "Missing required argument: id", isError: true };
@@ -172,7 +176,7 @@ export function processJsonRpcRequest(
       result: {
         protocolVersion,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "agy-guard", version: "0.1.0" },
+        serverInfo: { name: "safelatch", version: "0.2.0" },
       },
     };
   }

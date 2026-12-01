@@ -9,6 +9,7 @@ export function runAudit(opts: {
   path?: string;
   workspacePath?: string;
   homeDir: string;
+  env?: NodeJS.ProcessEnv;
 }): AuditSummaryReport {
   const targets = discoverAuditTargets(opts);
   const results = targets.map((t) => auditTarget(t));
@@ -35,11 +36,16 @@ export function handleAuditCli(args: string[], opts: CliOptions): CliResult {
     };
   }
 
-  const format: "table" | "json" | "md" = args.includes("--json")
-    ? "json"
-    : args.includes("--md")
-      ? "md"
-      : "table";
+  const fmtIdx = args.indexOf("--format");
+  const fmtVal = fmtIdx !== -1 && fmtIdx + 1 < args.length ? args[fmtIdx + 1] : undefined;
+  const format: "table" | "json" | "md" | "sarif" =
+    args.includes("--sarif") || fmtVal === "sarif"
+      ? "sarif"
+      : args.includes("--json") || fmtVal === "json"
+        ? "json"
+        : args.includes("--md") || fmtVal === "md"
+          ? "md"
+          : "table";
 
   const env = opts.env ?? process.env;
   const homeDir = opts.homeDir ?? resolveHomeDir(env);
@@ -47,9 +53,9 @@ export function handleAuditCli(args: string[], opts: CliOptions): CliResult {
   const wsArg = wsIdx !== -1 && wsIdx + 1 < args.length ? args[wsIdx + 1] : undefined;
   const workspacePath = wsArg ? path.resolve(wsArg) : opts.cwd ? path.resolve(opts.cwd) : process.cwd();
 
-  const report = runAudit({ path: targetPath, workspacePath, homeDir });
+  const report = runAudit({ path: targetPath, workspacePath, homeDir, env });
   const useColor = format === "table" && Boolean(process.stdout.isTTY);
-  const stdout = formatAuditReport(report, format, useColor);
+  const stdout = formatAuditReport(report, format, useColor, targetPath ? path.resolve(targetPath) : workspacePath);
   const failed = meetsFailThreshold(report, failOn);
 
   return { exitCode: failed ? 2 : 0, stdout, stderr: "" };

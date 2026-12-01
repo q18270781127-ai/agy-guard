@@ -1,8 +1,13 @@
 #!/usr/bin/env sh
+# SafeLatch local installer for macOS/Linux (from a verified local checkout or release tag)
+# Recommended zero-clone install:
+#   npx -y safelatch@0.2.0 install
 set -eu
 
-REPO_URL="${AGY_GUARD_REPO:-https://github.com/q18270781127-ai/agy-guard.git}"
-PLUGIN_DIR="${HOME}/.gemini/config/plugins/agy-guard"
+REPO_URL="${SAFELATCH_REPO:-https://github.com/safelatch-dev/safelatch.git}"
+REPO_REF="${SAFELATCH_REF:-v0.2.0}"
+GEMINI_BASE="${GEMINI_HOME:-${HOME}/.gemini}"
+PLUGIN_DIR="${GEMINI_BASE}/config/plugins/safelatch"
 
 if ! command -v node >/dev/null 2>&1; then
   echo "Error: Node.js >= 20 is required. Install Node.js first: https://nodejs.org/" >&2
@@ -33,13 +38,13 @@ if [ "$#" -gt 0 ] && [ "$1" != "install" ] && [ -f "${PLUGIN_DIR}/scripts/instal
 fi
 
 if ! command -v git >/dev/null 2>&1; then
-  echo "Error: git is required for remote installation." >&2
+  echo "Error: git is required for cloning. Or install directly via: npx -y safelatch@0.2.0 install" >&2
   exit 1
 fi
 
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
-git clone --depth 1 "$REPO_URL" "$TMP_DIR"
+git clone --depth 1 --branch "$REPO_REF" "$REPO_URL" "$TMP_DIR"
 if [ "$#" -eq 0 ]; then
   node "${TMP_DIR}/scripts/install.mjs" install
 else

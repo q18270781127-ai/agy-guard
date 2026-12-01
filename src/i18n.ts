@@ -16,6 +16,10 @@ const RULE_TITLES: Record<string, { en: string; zh: string }> = {
     en: "Recursive fork bomb pattern",
     zh: "检测到递归 Fork 炸弹模式",
   },
+  G004: {
+    en: "Attempt to tamper with or disable SafeLatch runtime protection",
+    zh: "检测到试图篡改、禁用或卸载 SafeLatch 安全防护",
+  },
   G101: {
     en: "Destructive Git operation that may discard history or uncommitted work",
     zh: "检测到可能丢失提交历史或本地修改的破坏性 Git 操作",
@@ -65,14 +69,14 @@ export function formatDecisionReason(
 
   if (lang === "zh") {
     return (
-      `[agy-guard][规则 ${match.ruleId}] ${title}（${match.detail}）。` +
-      `如需放行，可在 .agents/agy-guard.json 的 allowRules 中添加 "${match.ruleId}" 或在 allowCommands 中加入白名单前缀。`
+      `[safelatch][规则 ${match.ruleId}] ${title}（${match.detail}）。` +
+      `如需放行，可在 .agents/safelatch.json 的 allowRules 中添加 "${match.ruleId}" 或在 allowCommands 中加入白名单前缀。`
     );
   }
 
   return (
-    `[agy-guard][Rule ${match.ruleId}] ${title} (${match.detail}). ` +
-    `To allow this explicitly, add "${match.ruleId}" to allowRules or a matching prefix to allowCommands in .agents/agy-guard.json.`
+    `[safelatch][Rule ${match.ruleId}] ${title} (${match.detail}). ` +
+    `To allow this explicitly, add "${match.ruleId}" to allowRules or a matching prefix to allowCommands in .agents/safelatch.json.`
   );
 }
 

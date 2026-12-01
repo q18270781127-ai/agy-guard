@@ -1,42 +1,47 @@
 {
-  "name": "agy-guard",
-  "version": "0.1.0",
-  "description": "100% local, zero-dependency runtime safety guard, pre-write snapshotter, and offline plugin security auditor for Google Antigravity",
+  "name": "safelatch",
+  "version": "0.2.0",
+  "mcpName": "io.github.safelatch-dev/safelatch",
+  "description": "Offline AI agent plugin, MCP & skill security/capability auditor (Antigravity, Claude Code, Cursor) + shell-aware pre-write snapshot rewind + PreToolUse runtime guard. Zero runtime dependencies.",
   "type": "module",
   "author": {
-    "name": "Mr.Joeji",
-    "url": "https://github.com/q18270781127-ai"
+    "name": "SafeLatch Contributors",
+    "url": "https://github.com/safelatch-dev"
   },
-  "homepage": "https://github.com/q18270781127-ai/agy-guard#readme",
+  "homepage": "https://github.com/safelatch-dev/safelatch#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/q18270781127-ai/agy-guard.git"
+    "url": "git+https://github.com/safelatch-dev/safelatch.git"
+  },
+  "bugs": {
+    "url": "https://github.com/safelatch-dev/safelatch/issues"
   },
   "license": "MIT",
   "engines": {
     "node": ">=20.0.0"
   },
   "bin": {
-    "agy-guard": "./dist/cli.mjs",
-    "agy-guard-mcp": "./dist/mcp-server.mjs"
+    "safelatch": "./dist/cli.mjs",
+    "safelatch-mcp": "./dist/mcp-server.mjs"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org/",
     "access": "public"
   },
   "files": [
+    "dist/",
     "plugin.json",
     "hooks.json",
     "mcp_config.json",
-    "rules/AGENTS.md",
-    "dist/*.mjs",
+    "server.json",
+    "action.yml",
+    "rules/",
+    "assets/",
+    "scripts/hook.mjs",
     "scripts/install.mjs",
-    "install.ps1",
-    "install.sh",
-    "docs/*.md",
     "README.md",
     "README.zh-CN.md",
-    "assets/*.svg",
+    "COMPARISONS.md",
     "SECURITY.md",
     "CHANGELOG.md",
     "LICENSE"
@@ -50,13 +55,19 @@
   },
   "keywords": [
     "antigravity",
-    "agy",
-    "plugin",
+    "antigravity-plugin",
+    "claude-code",
+    "cursor",
     "mcp",
-    "security",
-    "guardrails",
+    "mcp-security",
+    "mcp-server",
+    "ai-agent-security",
+    "sarif",
     "snapshot",
-    "audit"
+    "rewind",
+    "pretooluse",
+    "powershell",
+    "safelatch"
   ],
   "devDependencies": {
     "@types/node": "^22.15.0",

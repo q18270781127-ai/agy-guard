@@ -1,27 +1,28 @@
-# agy-guard one-command installer for Windows PowerShell
-# Local usage:
+# SafeLatch local installer for Windows PowerShell (from a verified local checkout or release archive)
+# Recommended zero-clone install:
+#   npx -y safelatch@0.2.0 install
+# Local checkout usage:
 #   .\install.ps1
 #   .\install.ps1 status
 #   .\install.ps1 uninstall
-# Remote usage:
-#   irm https://raw.githubusercontent.com/q18270781127-ai/agy-guard/main/install.ps1 | iex
 
-$__agyGuardScriptPath = ""
+$__safelatchScriptPath = ""
 if ($null -ne $MyInvocation.MyCommand -and $null -ne $MyInvocation.MyCommand.PSObject.Properties["Path"]) {
-  $__agyGuardScriptPath = [string]$MyInvocation.MyCommand.Path
+  $__safelatchScriptPath = [string]$MyInvocation.MyCommand.Path
 }
-$__agyGuardScriptRoot = if ($null -ne $PSScriptRoot) { [string]$PSScriptRoot } else { "" }
-$__agyGuardIsFile = -not [string]::IsNullOrEmpty($__agyGuardScriptPath)
-$__agyGuardRawArgs = @()
-if ($__agyGuardIsFile -and $null -ne $args) {
-  $__agyGuardRawArgs = @($args | ForEach-Object { [string]$_ })
+$__safelatchScriptRoot = if ($null -ne $PSScriptRoot) { [string]$PSScriptRoot } else { "" }
+$__safelatchIsFile = -not [string]::IsNullOrEmpty($__safelatchScriptPath)
+$__safelatchRawArgs = @()
+if ($__safelatchIsFile -and $null -ne $args) {
+  $__safelatchRawArgs = @($args | ForEach-Object { [string]$_ })
 }
-$__agyGuardState = @{ ExitCode = 0 }
+$__safelatchState = @{ ExitCode = 0 }
 
 & {
   param([string[]]$InputArgs = @(), [string]$ScriptRoot = "", [bool]$IsFile = $false, [hashtable]$State)
   $ErrorActionPreference = "Continue"
-  $defaultRepo = "https://github.com/q18270781127-ai/agy-guard.git"
+  $defaultRepo = "https://github.com/safelatch-dev/safelatch.git"
+  $defaultRef = "v0.2.0"
 
   if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
     [Console]::Error.WriteLine("Node.js >= 20 is required. Install Node.js first: https://nodejs.org/")
@@ -51,7 +52,8 @@ $__agyGuardState = @{ ExitCode = 0 }
     }
   }
 
-  $installedInstaller = Join-Path $env:USERPROFILE ".gemini\config\plugins\agy-guard\scripts\install.mjs"
+  $geminiHome = if ($env:GEMINI_HOME) { $env:GEMINI_HOME } else { Join-Path $env:USERPROFILE ".gemini" }
+  $installedInstaller = Join-Path $geminiHome "config\plugins\safelatch\scripts\install.mjs"
   if ($hasSubcmd -and ($InputArgs[0] -ne "install") -and (Test-Path $installedInstaller)) {
     & node $installedInstaller @forwardArgs
     $State.ExitCode = $LASTEXITCODE
@@ -59,16 +61,17 @@ $__agyGuardState = @{ ExitCode = 0 }
   }
 
   if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-    [Console]::Error.WriteLine("git is required for remote installation.")
+    [Console]::Error.WriteLine("git is required for cloning. Or install directly via: npx -y safelatch@0.2.0 install")
     $State.ExitCode = 1
     return
   }
 
-  $repoUrl = if ($env:AGY_GUARD_REPO) { $env:AGY_GUARD_REPO } else { $defaultRepo }
-  $tmpClone = Join-Path ([System.IO.Path]::GetTempPath()) ("agy-guard-install-" + [System.Guid]::NewGuid().ToString("N"))
+  $repoUrl = if ($env:SAFELATCH_REPO) { $env:SAFELATCH_REPO } else { $defaultRepo }
+  $repoRef = if ($env:SAFELATCH_REF) { $env:SAFELATCH_REF } else { $defaultRef }
+  $tmpClone = Join-Path ([System.IO.Path]::GetTempPath()) ("safelatch-install-" + [System.Guid]::NewGuid().ToString("N"))
   try {
-    Write-Host "Cloning agy-guard from $repoUrl..."
-    & git clone --depth 1 $repoUrl $tmpClone
+    Write-Host "Cloning safelatch@$repoRef from $repoUrl..."
+    & git clone --depth 1 --branch $repoRef $repoUrl $tmpClone
     if ($LASTEXITCODE -ne 0) {
       $State.ExitCode = $LASTEXITCODE
       return
@@ -81,7 +84,7 @@ $__agyGuardState = @{ ExitCode = 0 }
       Remove-Item -Path $tmpClone -Recurse -Force -ErrorAction SilentlyContinue
     }
   }
-} -InputArgs $__agyGuardRawArgs -ScriptRoot $__agyGuardScriptRoot -IsFile $__agyGuardIsFile -State $__agyGuardState
+} -InputArgs $__safelatchRawArgs -ScriptRoot $__safelatchScriptRoot -IsFile $__safelatchIsFile -State $__safelatchState
 
-$__exit = $__agyGuardState.ExitCode
-if ($__agyGuardIsFile) { exit $__exit }
+$__exit = $__safelatchState.ExitCode
+if ($__safelatchIsFile) { exit $__exit }

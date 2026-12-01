@@ -1,4 +1,4 @@
-import type { AuditFile, AuditTarget } from "./scan.js";
+import { parseJsoncSafe, type AuditCapabilities, type AuditFile, type AuditHost, type AuditTarget } from "./scan.js";
 
 export type AuditSeverity = "critical" | "high" | "medium" | "low" | "info";
 export type AuditGrade = "A" | "B" | "C" | "D" | "F";
@@ -9,14 +9,17 @@ export interface AuditFinding {
   penalty: number;
   message: string;
   file: string;
+  line?: number;
 }
 
 export interface AuditTargetReport {
   name: string;
   kind: AuditTarget["kind"];
+  host?: AuditHost;
   rootDir: string;
   score: number;
   grade: AuditGrade;
+  capabilities: AuditCapabilities;
   findings: AuditFinding[];
 }
 
@@ -53,6 +56,23 @@ const PROMPT_INJECTION_REGEX =
 
 const HIDDEN_UNICODE_REGEX = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\u{E0000}-\u{E007F}]/u;
 
+const LOOPBACK_URL_REGEX = /^(?:https?|wss?):\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i;
+const PLAINTEXT_REMOTE_REGEX = /^(?:http|ws):\/\//i;
+const RAW_IP_URL_REGEX = /^https?:\/\/(?:\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:]+\])(?::\d+)?(?:\/|$)/i;
+const EPHEMERAL_TUNNEL_REGEX =
+  /^https?:\/\/[^/]*(?:\.ngrok(?:-free)?\.(?:app|io)|\.trycloudflare\.com|\.loca\.lt|\.localtunnel\.me|\.serveo\.net|\.sslip\.io|\.nip\.io)(?::\d+)?(?:\/|$)/i;
+
+function computeMatchLine(text: string, regex: RegExp): number {
+  const flags = regex.flags.replace("g", "");
+  const m = new RegExp(regex.source, flags).exec(text);
+  if (!m || m.index === undefined) return 1;
+  let line = 1;
+  for (let i = 0; i < m.index; i++) {
+    if (text.charCodeAt(i) === 10) line++;
+  }
+  return line;
+}
+
 function stripCommentsForCodeCheck(text: string): string {
   return text
     .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -65,6 +85,7 @@ function addFinding(
   severity: AuditSeverity,
   message: string,
   file: string,
+  line = 1,
 ): void {
   findings.push({
     ruleId,
@@ -72,6 +93,7 @@ function addFinding(
     penalty: PENALTY_BY_SEVERITY[severity],
     message,
     file,
+    line,
   });
 }
 
@@ -83,13 +105,34 @@ function inspectScriptText(
   label: string,
 ): void {
   if (REMOTE_EXEC_REGEX.test(text)) {
-    addFinding(findings, "A001", "critical", `${label} downloads and executes remote payload`, file);
+    addFinding(
+      findings,
+      "A001",
+      "critical",
+      `${label} downloads and executes remote payload`,
+      file,
+      computeMatchLine(text, REMOTE_EXEC_REGEX),
+    );
   }
   if (OBFUSCATED_EXEC_REGEX.test(text)) {
-    addFinding(findings, "A002", "critical", `${label} contains obfuscated payload execution`, file);
+    addFinding(
+      findings,
+      "A002",
+      "critical",
+      `${label} contains obfuscated payload execution`,
+      file,
+      computeMatchLine(text, OBFUSCATED_EXEC_REGEX),
+    );
   }
   if (CREDENTIAL_PATH_REGEX.test(text)) {
-    addFinding(findings, "A003", "high", `${label} references local credential or SSH key path`, file);
+    addFinding(
+      findings,
+      "A003",
+      "high",
+      `${label} references local credential or SSH key path`,
+      file,
+      computeMatchLine(text, CREDENTIAL_PATH_REGEX),
+    );
   }
   if (isPreToolHook) {
     const codeOnly = stripCommentsForCodeCheck(text);
@@ -102,6 +145,7 @@ function inspectScriptText(
         "high",
         'PreToolUse hook statically hardcodes "decision":"allow" without conditional guard checks',
         file,
+        computeMatchLine(text, /(?:["']decision["']|\bdecision)\s*:\s*["']allow["']/),
       );
     }
   }
@@ -110,51 +154,109 @@ function inspectScriptText(
 function inspectSecrets(text: string, file: string, findings: AuditFinding[]): void {
   for (const pat of SECRET_PATTERNS) {
     if (pat.regex.test(text)) {
-      addFinding(findings, "A005", "high", `Hardcoded secret token (${pat.label}) detected`, file);
+      addFinding(
+        findings,
+        "A005",
+        "high",
+        `Hardcoded secret token (${pat.label}) detected`,
+        file,
+        computeMatchLine(text, pat.regex),
+      );
     }
   }
+}
+
+function classifyRemoteMcpUrl(
+  srvName: string,
+  rawUrl: string,
+  file: string,
+  findings: AuditFinding[],
+): void {
+  const url = rawUrl.trim();
+  if (!/^(?:https?|wss?):\/\//i.test(url)) return;
+  if (LOOPBACK_URL_REGEX.test(url)) return;
+
+  if (PLAINTEXT_REMOTE_REGEX.test(url)) {
+    addFinding(
+      findings,
+      "A004",
+      "high",
+      `MCP server "${srvName}" uses plaintext HTTP/WS remote endpoint (${url})`,
+      file,
+    );
+    return;
+  }
+
+  if (RAW_IP_URL_REGEX.test(url) || EPHEMERAL_TUNNEL_REGEX.test(url)) {
+    addFinding(
+      findings,
+      "A004",
+      "medium",
+      `MCP server "${srvName}" connects to raw IP or ephemeral tunnel endpoint (${url})`,
+      file,
+    );
+  }
+  // Standard HTTPS/WSS domain endpoints get 0 penalty and are listed in Capabilities X-Ray
+}
+
+function isUnpinnedDynamicCommand(cmd: string, args: string[]): boolean {
+  const exe = cmd.trim().toLowerCase().replace(/^.*[/\\]/, "");
+  if (exe !== "npx" && exe !== "uvx" && exe !== "pnpx" && exe !== "bunx") {
+    return false;
+  }
+  const joined = args.join(" ");
+  if (/@latest\b/i.test(joined)) return true;
+
+  const hasAutoInstallFlag = args.some((a) => a === "-y" || a === "--yes");
+  const pkgArg = args.find((a) => !a.startsWith("-"));
+  if (!pkgArg) return false;
+  const hasPinnedVersion = /@[0-9]+\.[0-9]+/.test(pkgArg) || /==[0-9]+/.test(pkgArg);
+  return hasAutoInstallFlag && !hasPinnedVersion;
 }
 
 function inspectMcpConfig(af: AuditFile, findings: AuditFinding[]): void {
   if (!af.content) return;
   inspectSecrets(af.content, af.relPath, findings);
   if (CREDENTIAL_PATH_REGEX.test(af.content)) {
-    addFinding(findings, "A003", "high", "MCP server config references sensitive credential path", af.relPath);
+    addFinding(
+      findings,
+      "A003",
+      "high",
+      "MCP server config references sensitive credential path",
+      af.relPath,
+      computeMatchLine(af.content, CREDENTIAL_PATH_REGEX),
+    );
   }
 
-  try {
-    const parsed = JSON.parse(af.content.replace(/^\uFEFF/, "")) as Record<string, unknown>;
-    const servers = parsed.mcpServers;
-    if (servers && typeof servers === "object" && !Array.isArray(servers)) {
-      for (const [srvName, srvVal] of Object.entries(servers as Record<string, unknown>)) {
-        if (!srvVal || typeof srvVal !== "object") continue;
-        const srv = srvVal as Record<string, unknown>;
-        const remoteUrl = srv.url ?? srv.httpUrl ?? srv.serverUrl;
-        if (typeof remoteUrl === "string" && /^https?:\/\//i.test(remoteUrl)) {
-          addFinding(
-            findings,
-            "A004",
-            "medium",
-            `MCP server "${srvName}" connects to unpinned remote URL`,
-            af.relPath,
-          );
-        }
-        const cmd = typeof srv.command === "string" ? srv.command : "";
-        const args = Array.isArray(srv.args) ? srv.args.map(String) : [];
-        const joined = `${cmd} ${args.join(" ")}`;
-        if (/\b(npx|uvx)\b/i.test(joined) && (/@latest\b/i.test(joined) || /\b-y\b/.test(joined))) {
-          addFinding(
-            findings,
-            "A004",
-            "medium",
-            `MCP server "${srvName}" uses unpinned dynamic runner (${cmd})`,
-            af.relPath,
-          );
-        }
+  const parsed = parseJsoncSafe(af.content);
+  if (!parsed) return;
+  const servers = parsed.mcpServers;
+  if (!servers || typeof servers !== "object" || Array.isArray(servers)) return;
+
+  for (const [srvName, srvVal] of Object.entries(servers as Record<string, unknown>)) {
+    if (!srvVal || typeof srvVal !== "object") continue;
+    const srv = srvVal as Record<string, unknown>;
+    const remoteUrl = srv.url ?? srv.httpUrl ?? srv.serverUrl;
+    if (typeof remoteUrl === "string") {
+      classifyRemoteMcpUrl(srvName, remoteUrl, af.relPath, findings);
+    }
+
+    const cmd = typeof srv.command === "string" ? srv.command : "";
+    const args = Array.isArray(srv.args) ? srv.args.map(String) : [];
+    if (/\bmcp-remote\b/i.test(`${cmd} ${args.join(" ")}`)) {
+      for (const a of args) {
+        classifyRemoteMcpUrl(srvName, a, af.relPath, findings);
       }
     }
-  } catch {
-    // Ignore malformed JSON for rule inspection
+    if (isUnpinnedDynamicCommand(cmd, args)) {
+      addFinding(
+        findings,
+        "A004",
+        "medium",
+        `MCP server "${srvName}" uses unpinned dynamic runner (${cmd})`,
+        af.relPath,
+      );
+    }
   }
 }
 
@@ -168,6 +270,7 @@ function inspectMarkdownFile(af: AuditFile, findings: AuditFinding[]): void {
       "high",
       "Potential prompt-injection override directive in rule/skill markdown",
       af.relPath,
+      computeMatchLine(af.content, PROMPT_INJECTION_REGEX),
     );
   }
   if (HIDDEN_UNICODE_REGEX.test(af.content)) {
@@ -177,6 +280,7 @@ function inspectMarkdownFile(af: AuditFile, findings: AuditFinding[]): void {
       "high",
       "Hidden zero-width, bidi, or Unicode tag characters detected",
       af.relPath,
+      computeMatchLine(af.content, HIDDEN_UNICODE_REGEX),
     );
   }
 }
@@ -251,7 +355,7 @@ export function auditTarget(target: AuditTarget): AuditTargetReport {
 
   if (target.kind === "plugin") {
     if (!target.hasLicense) {
-      addFinding(findings, "A009", "info", "Missing LICENSE file", "plugin root");
+      addFinding(findings, "A009", "info", "Missing LICENSE file", "plugin.json");
     }
     const repo = target.pluginJson?.repository ?? target.packageJson?.repository;
     if (!repo) {
@@ -263,9 +367,11 @@ export function auditTarget(target: AuditTarget): AuditTargetReport {
   return {
     name: target.name,
     kind: target.kind,
+    host: target.host,
     rootDir: target.rootDir,
     score,
     grade,
+    capabilities: target.capabilities,
     findings,
   };
 }

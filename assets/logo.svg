@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="agy-guard shield logo">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="SafeLatch shield latch logo">
   <defs>
     <linearGradient id="shieldBg" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="0%" stop-color="#0b1220"/>
       <stop offset="100%" stop-color="#1e293b"/>
     </linearGradient>
     <linearGradient id="emeraldEdge" x1="20" y1="12" x2="108" y2="116" gradientUnits="userSpaceOnUse">
@@ -9,7 +9,7 @@
       <stop offset="100%" stop-color="#059669"/>
     </linearGradient>
   </defs>
-  <!-- Shield body with ~10% outer margin -->
+  <!-- 1:1 Shield body with ~10% outer padding -->
   <path
     d="M64 14 L106 29 V61 C106 87 88 106 64 114 C40 106 22 87 22 61 V29 Z"
     fill="url(#shieldBg)"
@@ -17,27 +17,25 @@
     stroke-width="6"
     stroke-linejoin="round"
   />
-  <!-- Terminal prompt ">_" -->
+  <!-- Precision mechanical latch / rewind arc -->
   <path
-    d="M40 50 L52 59 L40 68"
+    d="M44 49 A23 23 0 1 1 43 76"
     fill="none"
-    stroke="#94a3b8"
+    stroke="#38bdf8"
     stroke-width="5.5"
+    stroke-linecap="round"
+  />
+  <path
+    d="M37 45 L44 50 L50 43"
+    fill="none"
+    stroke="#38bdf8"
+    stroke-width="5"
     stroke-linecap="round"
     stroke-linejoin="round"
   />
-  <line
-    x1="56"
-    y1="68"
-    x2="68"
-    y2="68"
-    stroke="#94a3b8"
-    stroke-width="5.5"
-    stroke-linecap="round"
-  />
-  <!-- Guard checkmark accent -->
+  <!-- Center verification check -->
   <path
-    d="M72 62 L81 71 L95 49"
+    d="M54 64 L62 72 L78 54"
     fill="none"
     stroke="#34d399"
     stroke-width="6"

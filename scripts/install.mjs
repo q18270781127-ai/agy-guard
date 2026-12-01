@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
-const PLUGIN_NAME = "agy-guard";
+const PLUGIN_NAME = "safelatch";
+const LEGACY_PLUGIN_NAME = "agy-guard";
 
 const RUNTIME_FILES = [
   "plugin.json",
@@ -16,6 +17,7 @@ const RUNTIME_FILES = [
   "dist/hook.mjs",
   "dist/mcp-server.mjs",
   "dist/cli.mjs",
+  "scripts/hook.mjs",
   "scripts/install.mjs",
 ];
 
@@ -24,6 +26,7 @@ const OPTIONAL_FILES = [
   "assets/logo.svg",
   "README.md",
   "README.zh-CN.md",
+  "COMPARISONS.md",
   "SECURITY.md",
   "CHANGELOG.md",
   "docs/hook-protocol-notes.md",
@@ -40,6 +43,12 @@ function getHomeDir() {
   return process.env.HOME || process.env.USERPROFILE || os.homedir();
 }
 
+function getGeminiConfigDir() {
+  const explicitGemini = process.env.GEMINI_HOME?.trim();
+  const base = explicitGemini ? path.resolve(explicitGemini) : path.join(getHomeDir(), ".gemini");
+  return path.join(base, "config");
+}
+
 function parseCliArgs(argv) {
   const args = argv.slice(2);
   let command = "install";
@@ -47,16 +56,27 @@ function parseCliArgs(argv) {
     command = args.shift();
   }
 
-  let targetDir = path.join(getHomeDir(), ".gemini", "config", "plugins", PLUGIN_NAME);
-  let configPath = path.join(getHomeDir(), ".gemini", "config", "config.json");
+  const defaultConfigDir = getGeminiConfigDir();
+  let targetDir = path.join(defaultConfigDir, "plugins", PLUGIN_NAME);
+  let configPath = path.join(defaultConfigDir, "config.json");
+  let targetExplicit = false;
   let skipEnable = false;
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--target" && i + 1 < args.length) {
       targetDir = path.resolve(args[++i]);
+      targetExplicit = true;
     } else if (a === "--config" && i + 1 < args.length) {
-      configPath = path.resolve(args[++i]);
+      const cfgArg = path.resolve(args[++i]);
+      if (!cfgArg.toLowerCase().endsWith(".json")) {
+        configPath = path.join(cfgArg, "config.json");
+        if (!targetExplicit) {
+          targetDir = path.join(cfgArg, "plugins", PLUGIN_NAME);
+        }
+      } else {
+        configPath = cfgArg;
+      }
     } else if (a === "--skip-enable") {
       skipEnable = true;
     } else if (a === "-h" || a === "--help") {
@@ -118,6 +138,9 @@ async function installPlugin(targetDir, configPath, skipEnable) {
     const dst = path.join(targetDir, rel);
     await fs.mkdir(path.dirname(dst), { recursive: true });
     await fs.copyFile(src, dst);
+    if (process.platform !== "win32" && (rel.endsWith(".mjs") || rel.endsWith(".sh"))) {
+      await fs.chmod(dst, 0o755).catch(() => {});
+    }
   }
   for (const rel of OPTIONAL_FILES) {
     const src = path.join(REPO_ROOT, rel);
@@ -128,11 +151,22 @@ async function installPlugin(targetDir, configPath, skipEnable) {
     }
   }
 
+  // Auto-clean legacy agy-guard plugin registration so hooks never double-fire
+  const pluginsParent = path.dirname(targetDir);
+  const legacyDir = path.join(pluginsParent, LEGACY_PLUGIN_NAME);
+  if (path.basename(targetDir) === PLUGIN_NAME && legacyDir !== targetDir && (await exists(legacyDir))) {
+    await fs.rm(legacyDir, { recursive: true, force: true });
+    console.log(`Migrated legacy plugin directory ${legacyDir} -> ${targetDir}`);
+  }
+
   if (!skipEnable && existingCfg) {
     const plugins =
       existingCfg.plugins && typeof existingCfg.plugins === "object" && !Array.isArray(existingCfg.plugins)
         ? { ...existingCfg.plugins }
         : {};
+    if (LEGACY_PLUGIN_NAME in plugins) {
+      delete plugins[LEGACY_PLUGIN_NAME];
+    }
     plugins[PLUGIN_NAME] = { enabled: true };
     existingCfg.plugins = plugins;
     await writeJsonAtomic(configPath, existingCfg);
@@ -181,7 +215,7 @@ async function statusPlugin(targetDir, configPath) {
 async function main() {
   const { command, targetDir, configPath, skipEnable } = parseCliArgs(process.argv);
   if (command === "help") {
-    console.log("Usage: node scripts/install.mjs [install|uninstall|status] [--target <dir>] [--config <path>] [--skip-enable]");
+    console.log("Usage: node scripts/install.mjs [install|uninstall|status] [--target <dir>] [--config <path|dir>] [--skip-enable]");
     return;
   }
   if (command === "install") {

@@ -4,8 +4,25 @@ export interface ParsedCommand {
   flags: string[];
   positionals: string[];
   redirections: string[];
+  outputRedirections: string[];
   rawSegment: string;
   pipedTo?: string;
+}
+
+const OUTPUT_REDIR_OP_REGEX = /^(?:\d*>>?|\d*>\||&>>?|\*>>?)$/;
+const ANY_REDIR_OP_REGEX = /^(?:\d*>>?|\d*>\||&>>?|\*>>?|\d*<<<?)$/;
+const ATTACHED_REDIR_REGEX = /^(\d*>>?|\d*>\||&>>?|\*>>?|\d*<<<?)(.+)$/;
+
+function isIgnorableOutputRedirTarget(target: string): boolean {
+  const lower = target.trim().toLowerCase();
+  return (
+    !lower ||
+    lower.startsWith("&") ||
+    lower === "/dev/null" ||
+    lower === "nul" ||
+    lower === "$null" ||
+    lower === "con"
+  );
 }
 
 interface RawSegment {
@@ -380,22 +397,31 @@ export function parseShellCommands(commandLine: string, depth = 0): ParsedComman
     const flags: string[] = [];
     const positionals: string[] = [];
     const redirections: string[] = [];
+    const outputRedirections: string[] = [];
 
     for (let aIdx = 0; aIdx < rawArgs.length; aIdx++) {
       const tok = rawArgs[aIdx]!;
       const val = tok.value;
 
-      if (!tok.quoted && /^(?:\d*>>?|\d*<|&>)$/.test(val)) {
+      if (!tok.quoted && ANY_REDIR_OP_REGEX.test(val)) {
         const nextTok = rawArgs[aIdx + 1];
         if (nextTok) {
-          redirections.push(nextTok.value);
+          if (!isIgnorableOutputRedirTarget(nextTok.value)) {
+            redirections.push(nextTok.value);
+            if (OUTPUT_REDIR_OP_REGEX.test(val)) {
+              outputRedirections.push(nextTok.value);
+            }
+          }
           aIdx++;
         }
         continue;
       }
-      const attachedRedir = /^(?:\d*>>?|\d*<|&>)(.+)$/.exec(val);
-      if (!tok.quoted && attachedRedir?.[1] && !attachedRedir[1].startsWith("&")) {
-        redirections.push(attachedRedir[1]);
+      const attachedRedir = ATTACHED_REDIR_REGEX.exec(val);
+      if (!tok.quoted && attachedRedir?.[1] && attachedRedir[2] && !isIgnorableOutputRedirTarget(attachedRedir[2])) {
+        redirections.push(attachedRedir[2]);
+        if (OUTPUT_REDIR_OP_REGEX.test(attachedRedir[1])) {
+          outputRedirections.push(attachedRedir[2]);
+        }
         continue;
       }
 
@@ -418,6 +444,7 @@ export function parseShellCommands(commandLine: string, depth = 0): ParsedComman
       flags,
       positionals,
       redirections,
+      outputRedirections,
       rawSegment: seg.text,
       pipedTo,
     });

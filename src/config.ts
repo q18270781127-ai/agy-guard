@@ -23,7 +23,7 @@ export interface GuardConfig {
   snapshot: SnapshotConfig;
 }
 
-const CATASTROPHIC_RULE_IDS = new Set(["G001", "G002", "G003"]);
+const CATASTROPHIC_RULE_IDS = new Set(["G001", "G002", "G003", "G004"]);
 const SHELL_CHAIN_CHARS_REGEX = /[&|;\n`$<>]/;
 
 export const DEFAULT_CONFIG: GuardConfig = {
@@ -54,7 +54,7 @@ export function resolveDataDir(
   env: NodeJS.ProcessEnv = process.env,
   homeDir = resolveHomeDir(env),
 ): string {
-  const explicit = env.AGY_GUARD_DATA_DIR?.trim();
+  const explicit = env.SAFELATCH_DATA_DIR?.trim() || env.AGY_GUARD_DATA_DIR?.trim();
   if (explicit) return path.resolve(explicit);
 
   const custom = env.PLUGIN_DATA?.trim();
@@ -62,19 +62,31 @@ export function resolveDataDir(
     const resolved = path.resolve(custom);
     if (
       path.basename(path.dirname(resolved)).toLowerCase() === "plugin_data" &&
-      path.basename(resolved).toLowerCase() !== "agy-guard"
+      path.basename(resolved).toLowerCase() !== "safelatch"
     ) {
-      return path.join(path.dirname(resolved), "agy-guard");
+      return path.join(path.dirname(resolved), "safelatch");
     }
     return resolved;
   }
 
   const agyPluginDataParent = path.join(homeDir, ".gemini", "antigravity", "plugin_data");
-  const agyGuardPluginData = path.join(agyPluginDataParent, "agy-guard");
-  if (fs.existsSync(agyGuardPluginData) || fs.existsSync(agyPluginDataParent)) {
-    return agyGuardPluginData;
+  const safeLatchPluginData = path.join(agyPluginDataParent, "safelatch");
+  if (fs.existsSync(safeLatchPluginData) || fs.existsSync(agyPluginDataParent)) {
+    return safeLatchPluginData;
   }
-  return path.join(homeDir, ".agy-guard");
+  return path.join(homeDir, ".safelatch");
+}
+
+export function resolveLegacyDataDirs(
+  dataDir: string,
+  homeDir = resolveHomeDir(),
+): string[] {
+  const resolved = path.resolve(dataDir);
+  const candidates = [
+    path.join(homeDir, ".gemini", "antigravity", "plugin_data", "agy-guard"),
+    path.join(homeDir, ".agy-guard"),
+  ];
+  return candidates.filter((dir) => path.resolve(dir) !== resolved && fs.existsSync(dir));
 }
 
 function readJsonObjectSafe(filePath: string): Record<string, unknown> | null {
@@ -161,15 +173,25 @@ export function loadConfig(workspacePaths: string[], dataDir: string): GuardConf
   };
 
   const globalCfgPath = path.join(dataDir, "config.json");
-  const globalPatch = readJsonObjectSafe(globalCfgPath);
+  let globalPatch = readJsonObjectSafe(globalCfgPath);
+  if (!globalPatch) {
+    for (const legacyDir of resolveLegacyDataDirs(dataDir)) {
+      const legacyPatch = readJsonObjectSafe(path.join(legacyDir, "config.json"));
+      if (legacyPatch) {
+        globalPatch = legacyPatch;
+        break;
+      }
+    }
+  }
   if (globalPatch) {
     config = mergeConfig(config, globalPatch, false);
   }
 
   for (const ws of workspacePaths) {
     if (!ws) continue;
-    const wsCfgPath = path.join(ws, ".agents", "agy-guard.json");
-    const wsPatch = readJsonObjectSafe(wsCfgPath);
+    const primaryWsCfg = path.join(ws, ".agents", "safelatch.json");
+    const legacyWsCfg = path.join(ws, ".agents", "agy-guard.json");
+    const wsPatch = readJsonObjectSafe(primaryWsCfg) ?? readJsonObjectSafe(legacyWsCfg);
     if (wsPatch) {
       config = mergeConfig(config, wsPatch, true);
     }

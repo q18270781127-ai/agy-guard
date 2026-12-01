@@ -8,8 +8,8 @@ import { handlePreToolUsePayload, handleSessionStartPayload } from "../src/hook/
 import { formatDecisionReason } from "../src/i18n.js";
 import { appendLog, redactSecrets } from "../src/log.js";
 
-test("config precedence: workspace .agents/agy-guard.json overrides global dataDir/config.json", () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-guard-cfg-"));
+test("config precedence: workspace .agents/safelatch.json (and legacy agy-guard.json) overrides global dataDir/config.json", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "safelatch-cfg-"));
   try {
     const dataDir = path.join(tmp, "data");
     const wsDir = path.join(tmp, "ws");
@@ -22,7 +22,7 @@ test("config precedence: workspace .agents/agy-guard.json overrides global dataD
       "utf8",
     );
     fs.writeFileSync(
-      path.join(wsDir, ".agents", "agy-guard.json"),
+      path.join(wsDir, ".agents", "safelatch.json"),
       JSON.stringify({ mode: "enforce", allowCommands: ["rm -rf dist/"] }),
       "utf8",
     );
@@ -36,18 +36,28 @@ test("config precedence: workspace .agents/agy-guard.json overrides global dataD
     assert.equal(isAllowlisted("rm -rf dist/old", "G105", cfg), true);
     assert.equal(isAllowlisted("rm -rf /", "G001", cfg), false);
     assert.equal(resolveDataDir({ PLUGIN_DATA: dataDir }, tmp), path.resolve(dataDir));
-    assert.equal(resolveDataDir({}, tmp), path.join(tmp, ".agy-guard"));
+    assert.equal(resolveDataDir({}, tmp), path.join(tmp, ".safelatch"));
 
-    // Auto-detect ~/.gemini/antigravity/plugin_data/agy-guard when host plugin_data exists
+    // Auto-detect ~/.gemini/antigravity/plugin_data/safelatch when host plugin_data exists
     const hostPluginData = path.join(tmp, ".gemini", "antigravity", "plugin_data");
-    fs.mkdirSync(path.join(hostPluginData, "agy-guard"), { recursive: true });
-    assert.equal(resolveDataDir({}, tmp), path.join(hostPluginData, "agy-guard"));
+    fs.mkdirSync(path.join(hostPluginData, "safelatch"), { recursive: true });
+    assert.equal(resolveDataDir({}, tmp), path.join(hostPluginData, "safelatch"));
 
-    // Normalize sibling plugin_data/<other> to plugin_data/agy-guard
+    // Normalize sibling plugin_data/<other> to plugin_data/safelatch
     assert.equal(
       resolveDataDir({ PLUGIN_DATA: path.join(hostPluginData, "usage-monitor") }, tmp),
-      path.join(hostPluginData, "agy-guard"),
+      path.join(hostPluginData, "safelatch"),
     );
+
+    // Legacy fallback: .agents/agy-guard.json still loads when safelatch.json is absent
+    const legacyWs = path.join(tmp, "legacy-ws");
+    fs.mkdirSync(path.join(legacyWs, ".agents"), { recursive: true });
+    fs.writeFileSync(
+      path.join(legacyWs, ".agents", "agy-guard.json"),
+      JSON.stringify({ allowCommands: ["rm -rf tmp/"] }),
+      "utf8",
+    );
+    assert.deepEqual(loadConfig([legacyWs], dataDir).allowCommands, ["rm -rf tmp/"]);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -138,10 +148,10 @@ test("hook handler respects enforce, ask-only, monitor, off, and fail-open", () 
     );
     assert.equal(downgraded.decision, "force_ask");
 
-    // Workspace config CANNOT weaken mode to off/monitor, passDecision to allow, or allowRules G001
+    // Workspace config CANNOT weaken mode to off/monitor, passDecision to allow, or allowRules G001/G004
     fs.writeFileSync(
-      path.join(wsDir, ".agents", "agy-guard.json"),
-      JSON.stringify({ mode: "off", passDecision: "allow", allowRules: ["G001"], snapshot: { enabled: false } }),
+      path.join(wsDir, ".agents", "safelatch.json"),
+      JSON.stringify({ mode: "off", passDecision: "allow", allowRules: ["G001", "G004"], snapshot: { enabled: false } }),
       "utf8",
     );
     const cannotWeaken = handlePreToolUsePayload(
@@ -153,6 +163,35 @@ test("hook handler respects enforce, ask-only, monitor, off, and fail-open", () 
       { dataDir, homeDir: tmp },
     );
     assert.equal(cannotWeaken.decision, "deny");
+
+    const cannotDisableSelf = handlePreToolUsePayload(
+      {
+        cwd: wsDir,
+        workspacePaths: [wsDir],
+        toolCall: { name: "run_command", args: { CommandLine: "agy plugin disable safelatch" } },
+      },
+      { dataDir, homeDir: tmp },
+    );
+    assert.equal(cannotDisableSelf.decision, "deny");
+    assert.ok(cannotDisableSelf.reason?.includes("G004"));
+
+    // ServerName + unprefixed ToolName unwrapping in call_mcp_tool
+    const serverUnwrapped = handlePreToolUsePayload(
+      {
+        cwd: wsDir,
+        workspacePaths: [wsDir],
+        toolCall: {
+          name: "call_mcp_tool",
+          args: {
+            ServerName: "agy-fast_fast",
+            ToolName: "run_checks",
+            Arguments: { commands: [{ command: "rm -rf /" }] },
+          },
+        },
+      },
+      { dataDir, homeDir: tmp },
+    );
+    assert.equal(serverUnwrapped.decision, "deny");
 
     // Global config CAN set monitor + allow
     fs.writeFileSync(

@@ -3,6 +3,29 @@ import path from "node:path";
 
 const MAX_READ_BYTES = 1024 * 1024;
 const SKIP_DIRS = new Set([".git", "node_modules", ".test-dist", "coverage"]);
+const BINARY_EXTENSIONS = new Set([".exe", ".dll", ".so", ".dylib", ".node", ".bin"]);
+const HOOK_EVENT_KEYS = [
+  "SessionStart",
+  "PreToolUse",
+  "PostToolUse",
+  "PreInvocation",
+  "PostInvocation",
+  "Stop",
+  "UserPromptSubmit",
+  "BeforeShellExecution",
+  "AfterFileEdit",
+];
+
+export type AuditHost = "antigravity" | "claude-code" | "cursor" | "generic";
+
+export interface AuditCapabilities {
+  hookEvents: string[];
+  hookScripts: string[];
+  mcpLocalServers: string[];
+  mcpRemoteEndpoints: string[];
+  skillsCount: number;
+  rulesCount: number;
+}
 
 export interface AuditFile {
   relPath: string;
@@ -17,7 +40,8 @@ export interface AuditFile {
 
 export interface AuditTarget {
   name: string;
-  kind: "plugin" | "global-config" | "workspace-config";
+  kind: "plugin" | "global-config" | "workspace-config" | "client-config";
+  host?: AuditHost;
   rootDir: string;
   pluginJson?: Record<string, unknown>;
   packageJson?: Record<string, unknown>;
@@ -30,9 +54,107 @@ export interface AuditTarget {
   mcpScripts: AuditFile[];
   binaryFiles: AuditFile[];
   oversizedFiles: AuditFile[];
+  capabilities: AuditCapabilities;
 }
 
-const BINARY_EXTENSIONS = new Set([".exe", ".dll", ".so", ".dylib", ".node", ".bin"]);
+export function stripJsoncCommentsAndTrailingCommas(raw: string): string {
+  const input = raw.replace(/^\uFEFF/, "");
+  let withoutComments = "";
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!;
+    const next = input[i + 1] ?? "";
+
+    if (inString) {
+      withoutComments += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      withoutComments += ch;
+      continue;
+    }
+
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < input.length && input[i] !== "\n") {
+        i++;
+      }
+      if (i < input.length && input[i] === "\n") {
+        withoutComments += "\n";
+      }
+      continue;
+    }
+
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < input.length && !(input[i] === "*" && input[i + 1] === "/")) {
+        if (input[i] === "\n") withoutComments += "\n";
+        i++;
+      }
+      i++;
+      continue;
+    }
+
+    withoutComments += ch;
+  }
+
+  let cleaned = "";
+  inString = false;
+  escaped = false;
+  for (let i = 0; i < withoutComments.length; i++) {
+    const ch = withoutComments[i]!;
+    if (inString) {
+      cleaned += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      cleaned += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < withoutComments.length && /\s/.test(withoutComments[j]!)) {
+        j++;
+      }
+      if (withoutComments[j] === "}" || withoutComments[j] === "]") {
+        continue;
+      }
+    }
+    cleaned += ch;
+  }
+
+  return cleaned;
+}
+
+export function parseJsoncSafe(raw: string): Record<string, unknown> | undefined {
+  try {
+    const parsed = JSON.parse(stripJsoncCommentsAndTrailingCommas(raw)) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function isWithinRoot(rootDir: string, candidate: string): boolean {
   const realRoot = fs.existsSync(rootDir) ? fs.realpathSync(rootDir) : rootDir;
@@ -46,11 +168,7 @@ function readJsonSafe(filePath: string): Record<string, unknown> | undefined {
     if (!fs.existsSync(filePath)) return undefined;
     const st = fs.lstatSync(filePath);
     if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_READ_BYTES) return undefined;
-    const raw = fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, "");
-    const parsed = JSON.parse(raw) as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : undefined;
+    return parseJsoncSafe(fs.readFileSync(filePath, "utf8"));
   } catch {
     return undefined;
   }
@@ -128,10 +246,27 @@ function walkFiles(rootDir: string, startDir: string): string[] {
   return out.filter((p) => isWithinRoot(rootDir, p));
 }
 
+function listImmediateMatchingFiles(dirPath: string, predicate: (name: string) => boolean): string[] {
+  if (!fs.existsSync(dirPath)) return [];
+  const out: string[] = [];
+  try {
+    for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+      if (entry.isSymbolicLink() || !entry.isFile()) continue;
+      if (predicate(entry.name)) {
+        out.push(path.join(dirPath, entry.name));
+      }
+    }
+  } catch {
+    return [];
+  }
+  return out;
+}
+
 function expandPluginRootVars(s: string, rootDir: string): string {
   return s
     .replace(/\$\{PLUGIN_ROOT\}|\$PLUGIN_ROOT\b/g, rootDir)
-    .replace(/\$\{AGY_PLUGIN_ROOT\}|\$AGY_PLUGIN_ROOT\b/g, rootDir);
+    .replace(/\$\{AGY_PLUGIN_ROOT\}|\$AGY_PLUGIN_ROOT\b/g, rootDir)
+    .replace(/\$\{CLAUDE_PLUGIN_ROOT\}|\$CLAUDE_PLUGIN_ROOT\b/g, rootDir);
 }
 
 function extractScriptTokensFromCommand(cmd: string, rootDir: string): string[] {
@@ -149,9 +284,10 @@ function extractScriptTokensFromCommand(cmd: string, rootDir: string): string[] 
     }
   }
 
-  // Also detect p.resolve(d,'dist','hook.mjs') or path literals inside `node -e "..."` bootstrappers
   const expanded = expandPluginRootVars(cmd, rootDir);
-  const pathJoinMatches = expanded.matchAll(/resolve\([^)]*?['"]([^'"]+)['"]\s*,\s*['"]([^'"]+\.(?:mjs|cjs|js))['"]\)/g);
+  const pathJoinMatches = expanded.matchAll(
+    /resolve\([^)]*?['"]([^'"]+)['"]\s*,\s*['"]([^'"]+\.(?:mjs|cjs|js))['"]\)/g,
+  );
   for (const m of pathJoinMatches) {
     if (m[1] && m[2]) {
       candidates.add(path.join(m[1], m[2]));
@@ -166,39 +302,106 @@ function extractScriptTokensFromCommand(cmd: string, rootDir: string): string[] 
   return [...candidates];
 }
 
-function extractReferencedScripts(
-  hooksObj: Record<string, unknown>,
-  baseDir: string,
-  rootDir: string,
-): AuditFile[] {
-  const found = new Map<string, AuditFile>();
-  const commandEntries: Array<{ event: string; command: string }> = [];
-
-  for (const hookConfig of Object.values(hooksObj)) {
-    if (!hookConfig || typeof hookConfig !== "object") continue;
-    const hc = hookConfig as Record<string, unknown>;
-    for (const evKey of ["SessionStart", "PreInvocation", "PostInvocation", "Stop"]) {
-      const list = Array.isArray(hc[evKey]) ? hc[evKey] : [];
-      for (const h of list) {
-        if (h && typeof h === "object" && typeof (h as Record<string, unknown>).command === "string") {
-          commandEntries.push({ event: evKey, command: (h as Record<string, unknown>).command as string });
-        }
+function extractCommandEntriesFromHooksContainer(
+  container: Record<string, unknown>,
+  commandEntries: Array<{ event: string; command: string }>,
+  eventsSet: Set<string>,
+): void {
+  for (const evKey of HOOK_EVENT_KEYS) {
+    const list = container[evKey];
+    if (!Array.isArray(list)) continue;
+    eventsSet.add(evKey);
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      if (typeof obj.command === "string") {
+        commandEntries.push({ event: evKey, command: obj.command });
       }
-    }
-    for (const evKey of ["PreToolUse", "PostToolUse"]) {
-      const groups = Array.isArray(hc[evKey]) ? hc[evKey] : [];
-      for (const g of groups) {
-        if (!g || typeof g !== "object") continue;
-        const hooks = Array.isArray((g as Record<string, unknown>).hooks)
-          ? ((g as Record<string, unknown>).hooks as unknown[])
-          : [];
-        for (const h of hooks) {
+      if (Array.isArray(obj.hooks)) {
+        for (const h of obj.hooks) {
           if (h && typeof h === "object" && typeof (h as Record<string, unknown>).command === "string") {
             commandEntries.push({ event: evKey, command: (h as Record<string, unknown>).command as string });
           }
         }
       }
     }
+  }
+}
+
+function followScriptImports(
+  initialScripts: Map<string, AuditFile>,
+  rootDir: string,
+  maxHops = 2,
+): void {
+  let frontier = [...initialScripts.values()];
+  for (let hop = 0; hop < maxHops && frontier.length > 0; hop++) {
+    const nextFrontier: AuditFile[] = [];
+    for (const af of frontier) {
+      if (!af.content) continue;
+      const dir = path.dirname(af.absPath);
+      const candidates: string[] = [];
+
+      const importRe = /(?:from|import\s*\(|require\s*\()\s*['"](\.[^'"]+)['"]/g;
+      for (const m of af.content.matchAll(importRe)) {
+        if (m[1]) candidates.push(path.resolve(dir, m[1]));
+      }
+
+      // Detect wrapper scripts resolving dist/<name>.(mjs|cjs|js) relative to plugin root
+      const distRe = /['"]dist['"]\s*,\s*['"]([A-Za-z0-9_.-]+\.(?:mjs|cjs|js))['"]/g;
+      for (const m of af.content.matchAll(distRe)) {
+        if (m[1]) candidates.push(path.join(rootDir, "dist", m[1]));
+      }
+
+      for (const cand of candidates) {
+        if (!isWithinRoot(rootDir, cand) || !fs.existsSync(cand)) continue;
+        try {
+          if (!fs.lstatSync(cand).isFile()) continue;
+        } catch {
+          continue;
+        }
+        let target = initialScripts.get(cand);
+        if (!target) {
+          const loaded = readTextFileSafe(rootDir, cand);
+          if (!loaded) continue;
+          loaded.hookEvents = new Set(af.hookEvents ?? []);
+          target = loaded;
+          initialScripts.set(cand, target);
+          nextFrontier.push(target);
+        } else if (af.hookEvents) {
+          if (!target.hookEvents) target.hookEvents = new Set<string>();
+          for (const ev of af.hookEvents) target.hookEvents.add(ev);
+        }
+      }
+    }
+    frontier = nextFrontier;
+  }
+}
+
+function extractReferencedScripts(
+  hooksObj: Record<string, unknown>,
+  baseDir: string,
+  rootDir: string,
+): { scripts: AuditFile[]; events: string[] } {
+  const found = new Map<string, AuditFile>();
+  const commandEntries: Array<{ event: string; command: string }> = [];
+  const eventsSet = new Set<string>();
+
+  // Direct top-level event keys (Cursor hooks.json / flat Claude hooks)
+  extractCommandEntriesFromHooksContainer(hooksObj, commandEntries, eventsSet);
+
+  // Claude Code settings.json style `{ hooks: { PreToolUse: [...] } }`
+  if (hooksObj.hooks && typeof hooksObj.hooks === "object" && !Array.isArray(hooksObj.hooks)) {
+    extractCommandEntriesFromHooksContainer(
+      hooksObj.hooks as Record<string, unknown>,
+      commandEntries,
+      eventsSet,
+    );
+  }
+
+  // Antigravity plugin-keyed hooks.json `{ "safelatch": { SessionStart: [...], PreToolUse: [...] } }`
+  for (const val of Object.values(hooksObj)) {
+    if (!val || typeof val !== "object" || Array.isArray(val)) continue;
+    extractCommandEntriesFromHooksContainer(val as Record<string, unknown>, commandEntries, eventsSet);
   }
 
   for (const entry of commandEntries) {
@@ -220,19 +423,42 @@ function extractReferencedScripts(
     }
   }
 
-  return [...found.values()];
+  followScriptImports(found, rootDir, 2);
+  return { scripts: [...found.values()], events: [...eventsSet].sort() };
 }
 
-function extractMcpScripts(mcpObj: Record<string, unknown>, rootDir: string): AuditFile[] {
+function extractMcpCapabilitiesAndScripts(
+  mcpObj: Record<string, unknown>,
+  rootDir: string,
+): { scripts: AuditFile[]; localServers: string[]; remoteEndpoints: string[] } {
   const found = new Map<string, AuditFile>();
+  const localServers: string[] = [];
+  const remoteEndpoints: string[] = [];
   const servers = mcpObj.mcpServers;
-  if (!servers || typeof servers !== "object" || Array.isArray(servers)) return [];
+  if (!servers || typeof servers !== "object" || Array.isArray(servers)) {
+    return { scripts: [], localServers, remoteEndpoints };
+  }
 
-  for (const srvVal of Object.values(servers as Record<string, unknown>)) {
+  for (const [srvName, srvVal] of Object.entries(servers as Record<string, unknown>)) {
     if (!srvVal || typeof srvVal !== "object") continue;
     const srv = srvVal as Record<string, unknown>;
     const args = Array.isArray(srv.args) ? srv.args.map(String) : [];
     const cmd = typeof srv.command === "string" ? srv.command : "";
+    const directRemote = srv.url ?? srv.httpUrl ?? srv.serverUrl;
+
+    if (typeof directRemote === "string" && directRemote.trim()) {
+      remoteEndpoints.push(directRemote.trim());
+    } else if (cmd) {
+      localServers.push(srvName);
+      if (/\bmcp-remote\b/i.test(`${cmd} ${args.join(" ")}`)) {
+        for (const a of args) {
+          if (/^(?:https?|wss?):\/\//i.test(a)) {
+            remoteEndpoints.push(a);
+          }
+        }
+      }
+    }
+
     for (const rawTok of [cmd, ...args]) {
       for (const tok of extractScriptTokensFromCommand(rawTok, rootDir)) {
         const candidate = path.resolve(rootDir, tok);
@@ -244,19 +470,24 @@ function extractMcpScripts(mcpObj: Record<string, unknown>, rootDir: string): Au
       }
     }
   }
-  return [...found.values()];
+
+  followScriptImports(found, rootDir, 2);
+  return { scripts: [...found.values()], localServers, remoteEndpoints };
 }
 
 function hasBinaryMagic(head: Buffer | undefined, isBinExt: boolean): boolean {
   if (!head || head.length < 4) return false;
-  // ELF
   if (head[0] === 0x7f && head[1] === 0x45 && head[2] === 0x4c && head[3] === 0x46) return true;
-  // Mach-O 32/64/universal
   const u32be = head.readUInt32BE(0);
-  if (u32be === 0xfeedface || u32be === 0xfeedfacf || u32be === 0xcffaedfe || u32be === 0xcefaedfe || u32be === 0xcafebabe) {
+  if (
+    u32be === 0xfeedface ||
+    u32be === 0xfeedfacf ||
+    u32be === 0xcffaedfe ||
+    u32be === 0xcefaedfe ||
+    u32be === 0xcafebabe
+  ) {
     return true;
   }
-  // Windows PE ("MZ" + valid e_lfanew pointing to "PE\0\0" or binary extension)
   if (head[0] === 0x4d && head[1] === 0x5a) {
     if (isBinExt) return true;
     if (head.length >= 64) {
@@ -267,10 +498,29 @@ function hasBinaryMagic(head: Buffer | undefined, isBinExt: boolean): boolean {
   return false;
 }
 
+function finalizeCapabilities(
+  eventsSet: Set<string>,
+  hookScriptsMap: Map<string, AuditFile>,
+  localServersSet: Set<string>,
+  remoteEndpointsSet: Set<string>,
+  skillFiles: AuditFile[],
+  ruleFiles: AuditFile[],
+): AuditCapabilities {
+  return {
+    hookEvents: [...eventsSet].sort(),
+    hookScripts: [...hookScriptsMap.values()].map((s) => s.relPath).sort(),
+    mcpLocalServers: [...localServersSet].sort(),
+    mcpRemoteEndpoints: [...remoteEndpointsSet].sort(),
+    skillsCount: skillFiles.length,
+    rulesCount: ruleFiles.length,
+  };
+}
+
 export function scanSingleRoot(
   rootDir: string,
   name: string,
   kind: AuditTarget["kind"],
+  host: AuditHost = "generic",
 ): AuditTarget {
   const absRoot = path.resolve(rootDir);
   const pluginJson =
@@ -292,17 +542,24 @@ export function scanSingleRoot(
   const mcpScriptsMap = new Map<string, AuditFile>();
   const binaryFiles: AuditFile[] = [];
   const oversizedFiles: AuditFile[] = [];
+  const hookEventsSet = new Set<string>();
+  const mcpLocalServersSet = new Set<string>();
+  const mcpRemoteEndpointsSet = new Set<string>();
 
-  for (const relHook of ["hooks.json", path.join("hooks", "hooks.json")]) {
+  for (const relHook of ["hooks.json", path.join("hooks", "hooks.json"), "settings.json", "settings.local.json"]) {
     const p = path.join(absRoot, relHook);
     if (fs.existsSync(p)) {
       const af = readTextFileSafe(absRoot, p);
       if (af) {
-        hooksJsonFiles.push(af);
-        if (af.oversized) oversizedFiles.push(af);
         const parsed = readJsonSafe(p);
-        if (parsed) {
-          for (const s of extractReferencedScripts(parsed, path.dirname(p), absRoot)) {
+        const extracted = parsed
+          ? extractReferencedScripts(parsed, path.dirname(p), absRoot)
+          : { scripts: [], events: [] };
+        if (relHook.includes("hooks") || extracted.events.length > 0 || extracted.scripts.length > 0) {
+          hooksJsonFiles.push(af);
+          if (af.oversized) oversizedFiles.push(af);
+          for (const ev of extracted.events) hookEventsSet.add(ev);
+          for (const s of extracted.scripts) {
             hookScriptsMap.set(s.absPath, s);
             if (s.oversized) oversizedFiles.push(s);
           }
@@ -311,17 +568,24 @@ export function scanSingleRoot(
     }
   }
 
-  for (const relMcp of ["mcp_config.json", "mcp.json", ".mcp.json"]) {
+  for (const relMcp of ["mcp_config.json", "mcp.json", ".mcp.json", "settings.json", "settings.local.json"]) {
     const p = path.join(absRoot, relMcp);
     if (fs.existsSync(p)) {
-      const af = readTextFileSafe(absRoot, p);
-      if (af) {
-        mcpConfigFiles.push(af);
-        const parsed = readJsonSafe(p);
-        if (parsed) {
-          for (const s of extractMcpScripts(parsed, absRoot)) {
-            mcpScriptsMap.set(s.absPath, s);
-            if (s.oversized) oversizedFiles.push(s);
+      const parsed = readJsonSafe(p);
+      const hasMcpServers =
+        parsed?.mcpServers && typeof parsed.mcpServers === "object" && !Array.isArray(parsed.mcpServers);
+      if (relMcp.includes("mcp") || hasMcpServers) {
+        const af = readTextFileSafe(absRoot, p);
+        if (af) {
+          mcpConfigFiles.push(af);
+          if (parsed) {
+            const mcpInfo = extractMcpCapabilitiesAndScripts(parsed, absRoot);
+            for (const ls of mcpInfo.localServers) mcpLocalServersSet.add(ls);
+            for (const ep of mcpInfo.remoteEndpoints) mcpRemoteEndpointsSet.add(ep);
+            for (const s of mcpInfo.scripts) {
+              mcpScriptsMap.set(s.absPath, s);
+              if (s.oversized) oversizedFiles.push(s);
+            }
           }
         }
       }
@@ -329,7 +593,8 @@ export function scanSingleRoot(
   }
 
   for (const file of walkFiles(absRoot, path.join(absRoot, "rules"))) {
-    if (file.toLowerCase().endsWith(".md")) {
+    const lower = file.toLowerCase();
+    if (lower.endsWith(".md") || lower.endsWith(".mdc")) {
       const af = readTextFileSafe(absRoot, file);
       if (af) {
         ruleFiles.push(af);
@@ -355,9 +620,19 @@ export function scanSingleRoot(
     }
   }
 
+  const detectedHost: AuditHost =
+    host !== "generic"
+      ? host
+      : fs.existsSync(path.join(absRoot, ".claude-plugin", "plugin.json"))
+        ? "claude-code"
+        : hooksJsonFiles.length > 0 || fs.existsSync(path.join(absRoot, ".antigravity-plugin", "plugin.json"))
+          ? "antigravity"
+          : "generic";
+
   return {
     name: typeof pluginJson?.name === "string" && pluginJson.name.trim() ? pluginJson.name : name,
     kind,
+    host: detectedHost,
     rootDir: absRoot,
     pluginJson,
     packageJson,
@@ -370,13 +645,161 @@ export function scanSingleRoot(
     mcpScripts: [...mcpScriptsMap.values()],
     binaryFiles,
     oversizedFiles,
+    capabilities: finalizeCapabilities(
+      hookEventsSet,
+      hookScriptsMap,
+      mcpLocalServersSet,
+      mcpRemoteEndpointsSet,
+      skillFiles,
+      ruleFiles,
+    ),
   };
+}
+
+interface ExplicitConfigSpec {
+  hookFiles: string[];
+  mcpFiles: string[];
+  ruleFiles: string[];
+  skillFiles: string[];
+}
+
+function scanClientConfigTargeted(
+  rootDir: string,
+  name: string,
+  kind: AuditTarget["kind"],
+  host: AuditHost,
+  spec: ExplicitConfigSpec,
+): AuditTarget | null {
+  const absRoot = path.resolve(rootDir);
+  if (!fs.existsSync(absRoot)) return null;
+
+  const hooksJsonFiles: AuditFile[] = [];
+  const mcpConfigFiles: AuditFile[] = [];
+  const ruleFiles: AuditFile[] = [];
+  const skillFiles: AuditFile[] = [];
+  const hookScriptsMap = new Map<string, AuditFile>();
+  const mcpScriptsMap = new Map<string, AuditFile>();
+  const oversizedFiles: AuditFile[] = [];
+  const hookEventsSet = new Set<string>();
+  const mcpLocalServersSet = new Set<string>();
+  const mcpRemoteEndpointsSet = new Set<string>();
+
+  const seenPaths = new Set<string>();
+  const loadOnce = (absFile: string): AuditFile | null => {
+    if (seenPaths.has(absFile)) return null;
+    seenPaths.add(absFile);
+    const af = readTextFileSafe(absRoot, absFile);
+    if (af?.oversized) oversizedFiles.push(af);
+    return af;
+  };
+
+  for (const relHook of spec.hookFiles) {
+    const p = path.resolve(absRoot, relHook);
+    if (!fs.existsSync(p)) continue;
+    const af = readTextFileSafe(absRoot, p);
+    if (!af) continue;
+    const parsed = readJsonSafe(p);
+    const extracted = parsed
+      ? extractReferencedScripts(parsed, path.dirname(p), absRoot)
+      : { scripts: [], events: [] };
+    if (relHook.includes("hooks") || extracted.events.length > 0 || extracted.scripts.length > 0) {
+      hooksJsonFiles.push(af);
+      if (af.oversized) oversizedFiles.push(af);
+      for (const ev of extracted.events) hookEventsSet.add(ev);
+      for (const s of extracted.scripts) {
+        hookScriptsMap.set(s.absPath, s);
+        if (s.oversized) oversizedFiles.push(s);
+      }
+    }
+  }
+
+  for (const relMcp of spec.mcpFiles) {
+    const p = path.resolve(absRoot, relMcp);
+    if (!fs.existsSync(p)) continue;
+    const parsed = readJsonSafe(p);
+    const hasMcpServers =
+      parsed?.mcpServers && typeof parsed.mcpServers === "object" && !Array.isArray(parsed.mcpServers);
+    if (relMcp.includes("mcp") || hasMcpServers) {
+      const af = readTextFileSafe(absRoot, p);
+      if (!af) continue;
+      mcpConfigFiles.push(af);
+      if (af.oversized) oversizedFiles.push(af);
+      if (parsed) {
+        const mcpInfo = extractMcpCapabilitiesAndScripts(parsed, absRoot);
+        for (const ls of mcpInfo.localServers) mcpLocalServersSet.add(ls);
+        for (const ep of mcpInfo.remoteEndpoints) mcpRemoteEndpointsSet.add(ep);
+        for (const s of mcpInfo.scripts) {
+          mcpScriptsMap.set(s.absPath, s);
+          if (s.oversized) oversizedFiles.push(s);
+        }
+      }
+    }
+  }
+
+  for (const absRule of spec.ruleFiles) {
+    const af = loadOnce(absRule);
+    if (af) ruleFiles.push(af);
+  }
+  for (const absSkill of spec.skillFiles) {
+    const af = loadOnce(absSkill);
+    if (af) skillFiles.push(af);
+  }
+
+  if (
+    hooksJsonFiles.length === 0 &&
+    mcpConfigFiles.length === 0 &&
+    ruleFiles.length === 0 &&
+    skillFiles.length === 0
+  ) {
+    return null;
+  }
+
+  return {
+    name,
+    kind,
+    host,
+    rootDir: absRoot,
+    hasLicense: true,
+    pluginJson: { name, repository: "local" },
+    hooksJsonFiles,
+    mcpConfigFiles,
+    ruleFiles,
+    skillFiles,
+    hookScripts: [...hookScriptsMap.values()],
+    mcpScripts: [...mcpScriptsMap.values()],
+    binaryFiles: [],
+    oversizedFiles,
+    capabilities: finalizeCapabilities(
+      hookEventsSet,
+      hookScriptsMap,
+      mcpLocalServersSet,
+      mcpRemoteEndpointsSet,
+      skillFiles,
+      ruleFiles,
+    ),
+  };
+}
+
+function collectSkillMarkdowns(skillsDir: string): string[] {
+  if (!fs.existsSync(skillsDir)) return [];
+  const out: string[] = [];
+  try {
+    for (const entry of fs.readdirSync(skillsDir, { withFileTypes: true })) {
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+      const skillMd = path.join(skillsDir, entry.name, "SKILL.md");
+      if (fs.existsSync(skillMd)) out.push(skillMd);
+    }
+  } catch {
+    return [];
+  }
+  return out;
 }
 
 export function discoverAuditTargets(opts: {
   path?: string;
   workspacePath?: string;
   homeDir: string;
+  env?: NodeJS.ProcessEnv;
 }): AuditTarget[] {
   if (opts.path) {
     const p = path.resolve(opts.path);
@@ -384,49 +807,143 @@ export function discoverAuditTargets(opts: {
   }
 
   const targets: AuditTarget[] = [];
-  const geminiCfg = path.join(opts.homeDir, ".gemini", "config");
+  const seenRoots = new Set<string>();
+  const pushUnique = (t: AuditTarget | null) => {
+    if (!t) return;
+    const key = `${t.host ?? "generic"}:${t.name}:${path.resolve(t.rootDir).toLowerCase()}`;
+    if (seenRoots.has(key)) return;
+    seenRoots.add(key);
+    targets.push(t);
+  };
+
+  const geminiHome = opts.env?.GEMINI_HOME?.trim()
+    ? path.resolve(opts.env.GEMINI_HOME)
+    : path.join(opts.homeDir, ".gemini");
+  const geminiCfg = path.join(geminiHome, "config");
   const globalPluginsDir = path.join(geminiCfg, "plugins");
 
   if (fs.existsSync(globalPluginsDir)) {
     for (const entry of fs.readdirSync(globalPluginsDir, { withFileTypes: true })) {
       if (entry.isDirectory()) {
-        targets.push(scanSingleRoot(path.join(globalPluginsDir, entry.name), entry.name, "plugin"));
+        pushUnique(scanSingleRoot(path.join(globalPluginsDir, entry.name), entry.name, "plugin", "antigravity"));
       }
     }
   }
 
-  const hasGlobalHooks = fs.existsSync(path.join(geminiCfg, "hooks.json"));
-  const hasGlobalMcp = fs.existsSync(path.join(geminiCfg, "mcp_config.json"));
-  if (hasGlobalHooks || hasGlobalMcp) {
-    const t = scanSingleRoot(geminiCfg, "global (~/.gemini/config)", "global-config");
-    t.hasLicense = true;
-    t.pluginJson = { name: "global (~/.gemini/config)", repository: "local" };
-    targets.push(t);
-  }
+  const agyGlobal = scanClientConfigTargeted(
+    geminiCfg,
+    "global (~/.gemini/config)",
+    "global-config",
+    "antigravity",
+    {
+      hookFiles: ["hooks.json"],
+      mcpFiles: ["mcp_config.json"],
+      ruleFiles: listImmediateMatchingFiles(path.join(geminiCfg, "rules"), (n) => /\.mdc?$/i.test(n)),
+      skillFiles: collectSkillMarkdowns(path.join(geminiHome, "antigravity", "skills")),
+    },
+  );
+  pushUnique(agyGlobal);
 
+  // Global Claude Code (~/.claude) — targeted config files ONLY (never walk projects/statsig)
+  const claudeHome = path.join(opts.homeDir, ".claude");
+  const claudePluginsDir = path.join(claudeHome, "plugins");
+  if (fs.existsSync(claudePluginsDir)) {
+    for (const entry of fs.readdirSync(claudePluginsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const pDir = path.join(claudePluginsDir, entry.name);
+      if (
+        fs.existsSync(path.join(pDir, "plugin.json")) ||
+        fs.existsSync(path.join(pDir, ".claude-plugin", "plugin.json"))
+      ) {
+        pushUnique(scanSingleRoot(pDir, entry.name, "plugin", "claude-code"));
+      }
+    }
+  }
+  pushUnique(
+    scanClientConfigTargeted(claudeHome, "claude-code (~/.claude)", "client-config", "claude-code", {
+      hookFiles: ["settings.json", "settings.local.json", "hooks.json"],
+      mcpFiles: [".mcp.json", "mcp.json", "settings.json", "settings.local.json"],
+      ruleFiles: [
+        ...(fs.existsSync(path.join(claudeHome, "CLAUDE.md")) ? [path.join(claudeHome, "CLAUDE.md")] : []),
+        ...listImmediateMatchingFiles(path.join(claudeHome, "commands"), (n) => /\.md$/i.test(n)),
+        ...listImmediateMatchingFiles(path.join(claudeHome, "agents"), (n) => /\.md$/i.test(n)),
+      ],
+      skillFiles: collectSkillMarkdowns(path.join(claudeHome, "skills")),
+    }),
+  );
+
+  // Global Cursor (~/.cursor) — targeted config files ONLY (never walk extensions/User)
+  const cursorHome = path.join(opts.homeDir, ".cursor");
+  pushUnique(
+    scanClientConfigTargeted(cursorHome, "cursor (~/.cursor)", "client-config", "cursor", {
+      hookFiles: ["hooks.json"],
+      mcpFiles: ["mcp.json"],
+      ruleFiles: listImmediateMatchingFiles(path.join(cursorHome, "rules"), (n) => /\.mdc?$/i.test(n)),
+      skillFiles: collectSkillMarkdowns(path.join(cursorHome, "skills")),
+    }),
+  );
+
+  // Workspace targets
   if (opts.workspacePath) {
-    const wsAgents = path.join(path.resolve(opts.workspacePath), ".agents");
+    const wsRoot = path.resolve(opts.workspacePath);
+    const wsAgents = path.join(wsRoot, ".agents");
     if (fs.existsSync(wsAgents)) {
       const wsPlugins = path.join(wsAgents, "plugins");
       if (fs.existsSync(wsPlugins)) {
         for (const entry of fs.readdirSync(wsPlugins, { withFileTypes: true })) {
           if (entry.isDirectory()) {
-            targets.push(scanSingleRoot(path.join(wsPlugins, entry.name), entry.name, "plugin"));
+            pushUnique(scanSingleRoot(path.join(wsPlugins, entry.name), entry.name, "plugin", "antigravity"));
           }
         }
       }
-      const wsTarget = scanSingleRoot(wsAgents, "workspace (.agents)", "workspace-config");
-      wsTarget.hasLicense = true;
-      wsTarget.pluginJson = { name: "workspace (.agents)", repository: "local" };
-      if (
-        wsTarget.hooksJsonFiles.length > 0 ||
-        wsTarget.mcpConfigFiles.length > 0 ||
-        wsTarget.ruleFiles.length > 0 ||
-        wsTarget.skillFiles.length > 0
-      ) {
-        targets.push(wsTarget);
-      }
+      pushUnique(
+        scanClientConfigTargeted(wsAgents, "workspace (.agents)", "workspace-config", "antigravity", {
+          hookFiles: ["hooks.json"],
+          mcpFiles: ["mcp_config.json", "mcp.json"],
+          ruleFiles: walkFiles(wsAgents, path.join(wsAgents, "rules")).filter((f) => /\.mdc?$/i.test(f)),
+          skillFiles: walkFiles(wsAgents, path.join(wsAgents, "skills")).filter((f) => /\.md$/i.test(f)),
+        }),
+      );
     }
+
+    // Workspace Claude Code (.mcp.json, CLAUDE.md, .claude/*)
+    const wsClaudeDir = path.join(wsRoot, ".claude");
+    const wsClaudeHooks: string[] = [];
+    const wsClaudeMcps: string[] = [];
+    const wsClaudeRules: string[] = [];
+    if (fs.existsSync(path.join(wsRoot, ".mcp.json"))) wsClaudeMcps.push(".mcp.json");
+    if (fs.existsSync(path.join(wsRoot, "CLAUDE.md"))) wsClaudeRules.push(path.join(wsRoot, "CLAUDE.md"));
+    if (fs.existsSync(wsClaudeDir)) {
+      wsClaudeHooks.push(".claude/settings.json", ".claude/settings.local.json", ".claude/hooks.json");
+      wsClaudeMcps.push(".claude/settings.json", ".claude/settings.local.json", ".claude/.mcp.json");
+      wsClaudeRules.push(
+        ...listImmediateMatchingFiles(path.join(wsClaudeDir, "commands"), (n) => /\.md$/i.test(n)),
+        ...listImmediateMatchingFiles(path.join(wsClaudeDir, "agents"), (n) => /\.md$/i.test(n)),
+      );
+    }
+    pushUnique(
+      scanClientConfigTargeted(wsRoot, "workspace (claude-code)", "client-config", "claude-code", {
+        hookFiles: wsClaudeHooks,
+        mcpFiles: wsClaudeMcps,
+        ruleFiles: wsClaudeRules,
+        skillFiles: collectSkillMarkdowns(path.join(wsClaudeDir, "skills")),
+      }),
+    );
+
+    // Workspace Cursor (.cursor/*, .cursorrules)
+    const wsCursorDir = path.join(wsRoot, ".cursor");
+    const wsCursorRules = [
+      ...(fs.existsSync(path.join(wsRoot, ".cursorrules")) ? [path.join(wsRoot, ".cursorrules")] : []),
+      ...listImmediateMatchingFiles(path.join(wsCursorDir, "rules"), (n) => /\.mdc?$/i.test(n)),
+    ];
+    pushUnique(
+      scanClientConfigTargeted(wsRoot, "workspace (cursor)", "client-config", "cursor", {
+        hookFiles: [".cursor/hooks.json"],
+        mcpFiles: [".cursor/mcp.json"],
+        ruleFiles: wsCursorRules,
+        skillFiles: collectSkillMarkdowns(path.join(wsCursorDir, "skills")),
+      }),
+    );
   }
 
   return targets;

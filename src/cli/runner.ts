@@ -5,6 +5,7 @@ import type { PathContext } from "../guard/paths.js";
 import { evaluateCommand } from "../guard/rules.js";
 import { resolveEffectiveDecision } from "../i18n.js";
 import { diffSnapshot, listSnapshots, restoreSnapshot } from "../snapshot/store.js";
+import { runPluginInstall, runPluginUninstall } from "./install-plugin.js";
 
 export interface CliResult {
   exitCode: number;
@@ -29,19 +30,23 @@ function getFlagValue(args: string[], flag: string): string | undefined {
 
 function formatHelp(): string {
   return [
-    "agy-guard 0.1.0 — Local safety net for Google Antigravity",
+    "safelatch 0.2.0 — Offline AI agent security X-Ray, shell-aware rewind, and PreToolUse guard",
     "",
     "Usage:",
-    "  agy-guard check <command> [--json]           Dry-run evaluate a shell command",
-    "  agy-guard snapshots [--workspace <dir>] [--json]",
-    "                                               List pre-write/pre-delete snapshots",
-    "  agy-guard diff <id> [--workspace <dir>]      Show diff between snapshot and workspace",
-    "  agy-guard restore <id> [--file <rel>] [--dry-run] [--yes]",
+    "  safelatch audit [--path <dir>] [--workspace <dir>] [--json|--md|--sarif] [--fail-on <severity>]",
+    "                                               Offline security & capability X-Ray audit",
+    "  safelatch snapshots [--workspace <dir>] [--json]",
+    "                                               List pre-write & shell-mutation snapshots",
+    "  safelatch diff <id> [--workspace <dir>]      Show diff between snapshot and workspace",
+    "  safelatch restore <id> [--file <rel>] [--dry-run] [--yes]",
     "                                               Restore files from a snapshot",
-    "  agy-guard audit [--path <dir>] [--workspace <dir>] [--json|--md] [--fail-on <severity>]",
-    "                                               Offline read-only plugin/config audit",
-    "  agy-guard status                             Show active configuration and data dir",
-    "  agy-guard --help | --version",
+    "  safelatch check <command> [--json]           Dry-run evaluate a shell command",
+    "  safelatch install [--config <dir>] [--target <dir>] [--skip-enable]",
+    "                                               Install SafeLatch plugin into Antigravity config",
+    "  safelatch uninstall [--config <dir>] [--target <dir>]",
+    "                                               Uninstall SafeLatch plugin from Antigravity config",
+    "  safelatch status                             Show active configuration and data dir",
+    "  safelatch --help | --version",
   ].join("\n");
 }
 
@@ -56,7 +61,7 @@ export function runCli(argv: string[], opts: CliOptions = {}): CliResult {
     return { exitCode: 0, stdout: `${formatHelp()}\n`, stderr: "" };
   }
   if (cmd === "-v" || cmd === "--version") {
-    return { exitCode: 0, stdout: "0.1.0\n", stderr: "" };
+    return { exitCode: 0, stdout: "0.2.0\n", stderr: "" };
   }
 
   const rest = argv.slice(1);
@@ -64,17 +69,32 @@ export function runCli(argv: string[], opts: CliOptions = {}): CliResult {
 
   if (cmd === "status") {
     const config = loadConfig([cwd], dataDir);
-    const out = { version: "0.1.0", cwd, dataDir, config };
+    const out = { version: "0.2.0", cwd, dataDir, config };
     return { exitCode: 0, stdout: `${JSON.stringify(out, null, 2)}\n`, stderr: "" };
+  }
+
+  if (cmd === "install" || cmd === "uninstall") {
+    const targetDir = getFlagValue(rest, "--target");
+    const configArg = getFlagValue(rest, "--config");
+    const skipEnable = rest.includes("--skip-enable");
+    try {
+      const res =
+        cmd === "install"
+          ? runPluginInstall({ targetDir, configArg, skipEnable, env })
+          : runPluginUninstall({ targetDir, configArg, env });
+      return { exitCode: res.exitCode, stdout: res.stdout, stderr: "" };
+    } catch (err) {
+      return { exitCode: 1, stdout: "", stderr: `${String(err)}\n` };
+    }
   }
 
   if (cmd === "check") {
     const cmdTokens = rest.filter((a) => a !== "--json");
     const commandLine = cmdTokens.join(" ").trim();
     if (!commandLine) {
-      return { exitCode: 1, stdout: "", stderr: "Usage: agy-guard check <command> [--json]\n" };
+      return { exitCode: 1, stdout: "", stderr: "Usage: safelatch check <command> [--json]\n" };
     }
-    const ctx: PathContext = { cwd, workspacePaths: [cwd], homeDir };
+    const ctx: PathContext = { cwd, workspacePaths: [cwd], homeDir, env };
     const config = loadConfig([cwd], dataDir);
     const match = config.mode === "off" ? null : evaluateCommand(commandLine, ctx, config);
     const result = resolveEffectiveDecision(match, config, env);
@@ -107,7 +127,7 @@ export function runCli(argv: string[], opts: CliOptions = {}): CliResult {
     const wsFlagVal = getFlagValue(rest, "--workspace");
     const id = rest.find((a) => !a.startsWith("-") && a !== wsFlagVal);
     if (!id) {
-      return { exitCode: 1, stdout: "", stderr: "Usage: agy-guard diff <id> [--workspace <dir>]\n" };
+      return { exitCode: 1, stdout: "", stderr: "Usage: safelatch diff <id> [--workspace <dir>]\n" };
     }
     const ws = path.resolve(wsFlagVal ?? cwd);
     try {
@@ -119,9 +139,11 @@ export function runCli(argv: string[], opts: CliOptions = {}): CliResult {
   }
 
   if (cmd === "restore") {
-    const id = rest.find((a) => !a.startsWith("-") && a !== getFlagValue(rest, "--file") && a !== getFlagValue(rest, "--workspace"));
+    const id = rest.find(
+      (a) => !a.startsWith("-") && a !== getFlagValue(rest, "--file") && a !== getFlagValue(rest, "--workspace"),
+    );
     if (!id) {
-      return { exitCode: 1, stdout: "", stderr: "Usage: agy-guard restore <id> [--file <rel>] [--dry-run] [--yes]\n" };
+      return { exitCode: 1, stdout: "", stderr: "Usage: safelatch restore <id> [--file <rel>] [--dry-run] [--yes]\n" };
     }
     const dryRun = rest.includes("--dry-run");
     const yes = rest.includes("--yes") || rest.includes("-y");
@@ -146,5 +168,5 @@ export function runCli(argv: string[], opts: CliOptions = {}): CliResult {
     return handleAuditCli(rest, { cwd, dataDir, homeDir, env });
   }
 
-  return { exitCode: 1, stdout: "", stderr: `Unknown command "${cmd}". Run "agy-guard --help".\n` };
+  return { exitCode: 1, stdout: "", stderr: `Unknown command "${cmd}". Run "safelatch --help".\n` };
 }

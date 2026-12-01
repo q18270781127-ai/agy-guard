@@ -1,28 +1,35 @@
 {
-  "name": "agy-guard",
-  "displayName": "agy-guard",
-  "version": "0.1.0",
-  "description": "100% local, zero-dependency runtime safety guard, pre-write snapshotter, and offline plugin security auditor for Google Antigravity.",
-  "logo": "assets/logo.svg",
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "safelatch",
+  "displayName": "SafeLatch",
+  "version": "0.2.0",
+  "description": "Offline AI agent plugin, MCP & skill security and capability X-Ray auditor (Antigravity, Claude Code, Cursor), shell-aware pre-write snapshot rewind, and cross-shell PreToolUse runtime guard.",
+  "icon": "./assets/logo.svg",
+  "hooks": "./hooks.json",
+  "mcpServers": "./mcp_config.json",
+  "rules": [
+    "./rules/AGENTS.md"
+  ],
   "author": {
-    "name": "Mr.Joeji",
-    "url": "https://github.com/q18270781127-ai"
+    "name": "SafeLatch Contributors",
+    "url": "https://github.com/safelatch-dev"
   },
-  "homepage": "https://github.com/q18270781127-ai/agy-guard",
-  "repository": "https://github.com/q18270781127-ai/agy-guard",
+  "homepage": "https://github.com/safelatch-dev/safelatch#readme",
+  "repository": "https://github.com/safelatch-dev/safelatch",
   "license": "MIT",
   "keywords": [
     "antigravity",
     "security",
-    "guardrails",
-    "snapshot",
     "audit",
+    "sarif",
+    "snapshot",
+    "rewind",
     "mcp",
     "hooks"
   ],
   "suggestedPrompts": [
-    "Audit all installed Antigravity plugins and workspace configs using agy_guard_audit",
-    "Check whether a shell command is flagged by agy_guard_check before running it",
-    "List recent pre-write file snapshots with agy_guard_snapshots"
+    "Run a SafeLatch security and capability X-Ray audit on my installed plugins, hooks, MCP servers, and skills",
+    "List recent SafeLatch pre-write and shell snapshots for this workspace and preview any file diffs",
+    "Dry-run check whether a shell command would pass SafeLatch runtime protection rules"
   ]
 }

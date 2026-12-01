@@ -4,17 +4,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { runCli } from "../src/cli/runner.js";
 import { processJsonRpcRequest } from "../src/mcp/core.js";
 
-test("MCP exposes exact 4 read-only tools (no restore) and handles initialize/tools/call", () => {
+test("MCP exposes exact 4 read-only safelatch tools (no restore) + legacy aliases and SARIF audit", () => {
   const initResp = processJsonRpcRequest({
     jsonrpc: "2.0",
     id: 1,
     method: "initialize",
     params: { protocolVersion: "2025-03-26" },
-  }) as { result: { protocolVersion: string; serverInfo: { name: string } } };
+  }) as { result: { protocolVersion: string; serverInfo: { name: string; version: string } } };
   assert.equal(initResp.result.protocolVersion, "2025-03-26");
-  assert.equal(initResp.result.serverInfo.name, "agy-guard");
+  assert.equal(initResp.result.serverInfo.name, "safelatch");
+  assert.equal(initResp.result.serverInfo.version, "0.2.0");
 
   const listResp = processJsonRpcRequest({
     jsonrpc: "2.0",
@@ -24,21 +26,41 @@ test("MCP exposes exact 4 read-only tools (no restore) and handles initialize/to
 
   const names = listResp.result.tools.map((t) => t.name);
   assert.deepEqual(names, [
-    "agy_guard_check",
-    "agy_guard_audit",
-    "agy_guard_snapshots",
-    "agy_guard_diff",
+    "safelatch_audit",
+    "safelatch_snapshots",
+    "safelatch_diff",
+    "safelatch_check",
   ]);
-  assert.equal(names.includes("agy_guard_restore"), false);
+  assert.equal(names.some((n) => n.endsWith("_restore")), false);
 
   const checkResp = processJsonRpcRequest({
     jsonrpc: "2.0",
     id: 3,
     method: "tools/call",
-    params: { name: "agy_guard_check", arguments: { command: "rm -rf /" } },
+    params: { name: "safelatch_check", arguments: { command: "rm -rf /" } },
   }) as { result: { content: Array<{ text: string }>; isError: boolean } };
   assert.equal(checkResp.result.isError, false);
   assert.ok(checkResp.result.content[0]?.text.includes("G001"));
+
+  // Legacy agy_guard_check alias continues to work
+  const legacyResp = processJsonRpcRequest({
+    jsonrpc: "2.0",
+    id: 4,
+    method: "tools/call",
+    params: { name: "agy_guard_check", arguments: { command: "agy plugin disable safelatch" } },
+  }) as { result: { content: Array<{ text: string }>; isError: boolean } };
+  assert.equal(legacyResp.result.isError, false);
+  assert.ok(legacyResp.result.content[0]?.text.includes("G004"));
+
+  const sarifResp = processJsonRpcRequest({
+    jsonrpc: "2.0",
+    id: 5,
+    method: "tools/call",
+    params: { name: "safelatch_audit", arguments: { path: process.cwd(), format: "sarif" } },
+  }) as { result: { content: Array<{ text: string }>; isError: boolean } };
+  assert.equal(sarifResp.result.isError, false);
+  const sarif = JSON.parse(sarifResp.result.content[0]!.text) as { version: string };
+  assert.equal(sarif.version, "2.1.0");
 });
 
 test("bundled dist/mcp-server.mjs handles both newline-JSON and Content-Length framing over stdio", () => {
@@ -60,7 +82,7 @@ test("bundled dist/mcp-server.mjs handles both newline-JSON and Content-Length f
     jsonrpc: "2.0",
     id: 20,
     method: "tools/call",
-    params: { name: "agy_guard_check", arguments: { command: "echo 你好世界" } },
+    params: { name: "safelatch_check", arguments: { command: "echo 你好世界" } },
   });
   const framed =
     `Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n` +
@@ -89,10 +111,40 @@ test("bundled dist/mcp-server.mjs handles both newline-JSON and Content-Length f
   assert.equal(parsedBatch.length, 2);
 });
 
+test("plugin manifests comply with Antigravity strict validation requirements", () => {
+  const root = process.cwd();
+  const plugin = JSON.parse(fs.readFileSync(path.join(root, "plugin.json"), "utf8")) as {
+    $schema?: string;
+    name: string;
+    displayName: string;
+    icon?: string;
+    suggestedPrompts?: string[];
+  };
+  assert.equal(plugin.$schema, "https://antigravity.google/schemas/v1/plugin.json");
+  assert.match(plugin.name, /^[a-z0-9]+(-[a-z0-9]+)*$/);
+  assert.equal(/^(Antigravity|Gemini|Claude|Cursor)/i.test(plugin.displayName), false);
+  assert.equal(/(Plugin|MCP)$/i.test(plugin.displayName), false);
+  assert.equal(fs.existsSync(path.join(root, plugin.icon ?? "")), true);
+  assert.equal(plugin.suggestedPrompts?.length, 3);
+
+  const mcpCfg = JSON.parse(fs.readFileSync(path.join(root, "mcp_config.json"), "utf8")) as {
+    mcpServers: { guard: { env?: Record<string, string>; tools: Record<string, unknown> } };
+  };
+  assert.equal(mcpCfg.mcpServers.guard.env?.PLUGIN_ROOT, undefined);
+  assert.equal(mcpCfg.mcpServers.guard.env?.PLUGIN_DATA, undefined);
+  assert.ok("safelatch_audit" in mcpCfg.mcpServers.guard.tools);
+
+  const hooksCfg = JSON.parse(fs.readFileSync(path.join(root, "hooks.json"), "utf8")) as {
+    safelatch: { SessionStart: Array<{ command: string }>; PreToolUse: Array<{ hooks: Array<{ command: string }> }> };
+  };
+  assert.ok(hooksCfg.safelatch.SessionStart[0]!.command.includes("./scripts/hook.mjs"));
+  assert.ok(hooksCfg.safelatch.PreToolUse[0]!.hooks[0]!.command.includes("./scripts/hook.mjs"));
+});
+
 test("scripts/install.mjs preserves UTF-8 BOM config.json and refuses to clobber malformed config.json", () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-guard-bom-"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "safelatch-bom-"));
   try {
-    const targetDir = path.join(tmp, "plugins", "agy-guard");
+    const targetDir = path.join(tmp, "plugins", "safelatch");
     const configPath = path.join(tmp, "config.json");
     const installer = path.join(process.cwd(), "scripts", "install.mjs");
 
@@ -108,7 +160,7 @@ test("scripts/install.mjs preserves UTF-8 BOM config.json and refuses to clobber
     };
     assert.equal(merged.theme, "dark");
     assert.equal(merged.plugins.other?.enabled, true);
-    assert.equal(merged.plugins["agy-guard"]?.enabled, true);
+    assert.equal(merged.plugins.safelatch?.enabled, true);
 
     // Malformed config.json must fail instead of wiping user's file
     fs.writeFileSync(configPath, "{ broken json", "utf8");
@@ -122,12 +174,17 @@ test("scripts/install.mjs preserves UTF-8 BOM config.json and refuses to clobber
   }
 });
 
-test("scripts/install.mjs cleanly installs, reports status, and uninstalls in isolated temp dir", () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-guard-inst-"));
+test("installer cleanly installs, migrates legacy agy-guard, reports status, and uninstalls in isolated temp dir", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "safelatch-inst-"));
   try {
-    const targetDir = path.join(tmp, "plugins", "agy-guard");
+    const legacyDir = path.join(tmp, "plugins", "agy-guard");
+    const targetDir = path.join(tmp, "plugins", "safelatch");
     const configPath = path.join(tmp, "config.json");
     const installer = path.join(process.cwd(), "scripts", "install.mjs");
+
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.writeFileSync(path.join(legacyDir, "plugin.json"), '{"name":"agy-guard"}', "utf8");
+    fs.writeFileSync(configPath, JSON.stringify({ plugins: { "agy-guard": { enabled: true } } }), "utf8");
 
     const inst = spawnSync(process.execPath, [installer, "install", "--target", targetDir, "--config", configPath], {
       encoding: "utf8",
@@ -135,12 +192,15 @@ test("scripts/install.mjs cleanly installs, reports status, and uninstalls in is
     assert.equal(inst.status, 0, inst.stderr);
     assert.equal(fs.existsSync(path.join(targetDir, "plugin.json")), true);
     assert.equal(fs.existsSync(path.join(targetDir, "hooks.json")), true);
+    assert.equal(fs.existsSync(path.join(targetDir, "scripts", "hook.mjs")), true);
     assert.equal(fs.existsSync(path.join(targetDir, "dist", "hook.mjs")), true);
+    assert.equal(fs.existsSync(legacyDir), false, "Legacy agy-guard plugin dir must be cleaned up");
 
     const cfgAfterInstall = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
       plugins: Record<string, { enabled: boolean }>;
     };
-    assert.equal(cfgAfterInstall.plugins["agy-guard"]?.enabled, true);
+    assert.equal(cfgAfterInstall.plugins.safelatch?.enabled, true);
+    assert.equal("agy-guard" in cfgAfterInstall.plugins, false, "Legacy agy-guard config entry must be migrated");
 
     const st = spawnSync(process.execPath, [installer, "status", "--target", targetDir, "--config", configPath], {
       encoding: "utf8",
@@ -157,7 +217,16 @@ test("scripts/install.mjs cleanly installs, reports status, and uninstalls in is
     const cfgAfterUninstall = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
       plugins: Record<string, unknown>;
     };
-    assert.equal("agy-guard" in cfgAfterUninstall.plugins, false);
+    assert.equal("safelatch" in cfgAfterUninstall.plugins, false);
+
+    // Also verify CLI `safelatch install --config <dir>` works end-to-end
+    const cliConfigDir = path.join(tmp, "gemini-config");
+    const cliInst = runCli(["install", "--config", cliConfigDir], { homeDir: tmp });
+    assert.equal(cliInst.exitCode, 0);
+    assert.equal(fs.existsSync(path.join(cliConfigDir, "plugins", "safelatch", "plugin.json")), true);
+    const cliUninst = runCli(["uninstall", "--config", cliConfigDir], { homeDir: tmp });
+    assert.equal(cliUninst.exitCode, 0);
+    assert.equal(fs.existsSync(path.join(cliConfigDir, "plugins", "safelatch")), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

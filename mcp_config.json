@@ -5,21 +5,17 @@
       "args": [
         "${PLUGIN_ROOT}/dist/mcp-server.mjs"
       ],
-      "env": {
-        "PLUGIN_DATA": "${PLUGIN_DATA}",
-        "PLUGIN_ROOT": "${PLUGIN_ROOT}"
-      },
       "tools": {
-        "agy_guard_check": {
+        "safelatch_check": {
           "eager": true
         },
-        "agy_guard_audit": {
+        "safelatch_audit": {
           "eager": true
         },
-        "agy_guard_snapshots": {
+        "safelatch_snapshots": {
           "eager": true
         },
-        "agy_guard_diff": {
+        "safelatch_diff": {
           "eager": true
         }
       }
