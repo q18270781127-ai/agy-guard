@@ -77,6 +77,8 @@ SafeLatch 以 **0 第三方运行依赖、0 网络外连、0 `child_process` 调
     upload-sarif: "true" # 需搭配 permissions: security-events: write
 ```
 
+GitHub Actions、GitLab CI 与提交前暂存区检查的完整用法见 [CI 和 Git 钩子配方](docs/ci-recipes.md)。
+
 ### 2. Shell 感知写前自动快照与 CLI 回滚（填补原生 `/rewind` 盲区）
 
 支持的工具调用执行前，SafeLatch 尝试在本地配额内为识别出的工作区文件创建去重快照。

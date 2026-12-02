@@ -77,6 +77,8 @@ The scanner reads recognized plugin, hook, MCP, rule, and skill files locally. U
     upload-sarif: "true" # requires security-events: write
 ```
 
+[CI and Git hook recipes](docs/ci-recipes.md) cover GitHub Actions, GitLab CI, and staged-file checks before commit.
+
 ### 2. Shell-Aware Pre-Write Snapshot & CLI Rewind (`snapshots` / `diff` / `restore`)
 
 Antigravity’s native `/rewind` misses shell edits. Before supported tool calls execute, SafeLatch attempts to snapshot recognized workspace files within local storage limits.
