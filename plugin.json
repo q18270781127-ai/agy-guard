@@ -4,12 +4,7 @@
   "displayName": "SafeLatch",
   "version": "0.2.1",
   "description": "Offline AI agent plugin, MCP & skill security and capability X-Ray auditor (Antigravity, Claude Code, Cursor), shell-aware pre-write snapshot rewind, and cross-shell PreToolUse runtime guard.",
-  "icon": "./assets/logo.svg",
-  "hooks": "./hooks.json",
-  "mcpServers": "./mcp_config.json",
-  "rules": [
-    "./rules/AGENTS.md"
-  ],
+  "logo": "assets/logo.svg",
   "author": {
     "name": "SafeLatch Contributors",
     "url": "https://github.com/safelatch-dev"

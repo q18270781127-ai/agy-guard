@@ -97,6 +97,21 @@ test("composite action scans once in a unique report directory and forwards the 
   assert.match(action, /category: \$\{\{ inputs\.sarif-category \}\}/);
 });
 
+test("Marketplace and Registry manifest fields match their publication contract", async () => {
+  const read = async (file: string) => JSON.parse(await fs.readFile(path.join(ROOT_DIR, file), "utf8"));
+  const plugin = await read("plugin.json");
+  assert.deepEqual(Object.keys(plugin).sort(), [
+    "$schema", "name", "displayName", "description", "version", "logo", "author", "homepage",
+    "repository", "license", "keywords", "suggestedPrompts",
+  ].sort());
+  assert.match(plugin.logo, /^(?![A-Za-z][A-Za-z0-9+.-]*:)(?!\/)\S.*\.(svg|png|jpe?g|webp)$/);
+  await fs.access(path.join(ROOT_DIR, plugin.logo));
+  const pkg = await read("package.json");
+  const server = await read("server.json");
+  assert.ok(server.description.length <= 100);
+  assert.equal(server.name, pkg.mcpName);
+});
+
 test("release versions, readme scope, and initial demo frame stay in sync", async () => {
   const read = (file: string) => fs.readFile(path.join(ROOT_DIR, file), "utf8");
   for (const file of ["package.json", "plugin.json", "server.json", "package-lock.json"]) {

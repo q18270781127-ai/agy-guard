@@ -20,6 +20,18 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Verify tag and manifest versions
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+            const pkg = read("package.json");
+            const server = read("server.json");
+            const versions = [pkg.version, read("plugin.json").version, server.version, ...server.packages.map((entry) => entry.version)];
+            if (versions.some((version) => "v" + version !== process.env.GITHUB_REF_NAME)) {
+              throw new Error("Release tag must match every manifest version");
+            }
+          '
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
@@ -38,3 +50,47 @@ jobs:
             SHA256SUMS.txt
             install.ps1
             install.sh
+
+  publish-npm:
+    if: github.repository == 'safelatch-dev/safelatch' && vars.PUBLISH_NPM == 'true'
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - run: npm publish --access public --provenance
+
+  publish-mcp-registry:
+    if: github.repository == 'safelatch-dev/safelatch' && vars.PUBLISH_NPM == 'true' && vars.PUBLISH_MCP_REGISTRY == 'true'
+    needs: [release, publish-npm]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify and run MCP Publisher v1.8.21
+        shell: bash
+        env:
+          MCP_PUBLISHER_SHA256: ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59
+        run: |
+          set -euo pipefail
+          publisher_dir="$(mktemp -d)"
+          trap 'rm -rf "$publisher_dir"' EXIT
+          archive="$publisher_dir/mcp-publisher.tar.gz"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+            --output "$archive" \
+            https://github.com/modelcontextprotocol/registry/releases/download/v1.8.21/mcp-publisher_linux_amd64.tar.gz
+          printf '%s  %s\n' "$MCP_PUBLISHER_SHA256" "$archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$publisher_dir" mcp-publisher
+          "$publisher_dir/mcp-publisher" login github-oidc
+          "$publisher_dir/mcp-publisher" publish

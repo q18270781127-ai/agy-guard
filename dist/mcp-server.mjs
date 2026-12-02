@@ -241,6 +241,7 @@ var HOOK_EVENT_KEYS = [
   "Stop",
   "UserPromptSubmit",
   "BeforeShellExecution",
+  "beforeMCPExecution",
   "AfterFileEdit",
   "beforeShellExecution",
   "afterFileEdit"
@@ -331,6 +332,11 @@ function parseJsoncSafe(raw) {
   } catch {
     return void 0;
   }
+}
+function parseMcpConfig(content) {
+  if (content === void 0) return void 0;
+  const cleaned = stripJsoncCommentsAndTrailingCommas(content);
+  return cleaned.trim() ? parseJsoncSafe(cleaned) : {};
 }
 function isWithinRoot(rootDir, candidate) {
   const realRoot = fs.existsSync(rootDir) ? fs.realpathSync(rootDir) : rootDir;
@@ -481,9 +487,6 @@ function followScriptImports(initialScripts, rootDir, notes, maxHops = 2) {
     const nextFrontier = [];
     for (const af of frontier) {
       if (!af.content) continue;
-      if (/\b(?:import|require)\s*\(\s*(?=[^'"\s])/.test(af.content)) {
-        notes.add(af.relPath + ": dynamic script imports may be outside static inspection coverage");
-      }
       const dir = path2.dirname(af.absPath);
       const candidates = [];
       const importRe = /(?:\bfrom\b|\bimport(?:\s*\()?\s*|\brequire\s*\()\s*['"](\.[^'"]+)['"]/g;
@@ -494,7 +497,21 @@ function followScriptImports(initialScripts, rootDir, notes, maxHops = 2) {
       for (const m of af.content.matchAll(distRe)) {
         if (m[1]) candidates.push(path2.join(rootDir, "dist", m[1]));
       }
-      for (const cand of candidates) {
+      const bundlePaths = /* @__PURE__ */ new Map();
+      if (path2.dirname(dir) === rootDir && path2.basename(dir) === "scripts" && /\bconst\s+pluginRoot\s*=\s*path\.resolve\(__dirname,\s*["']\.\.["']\)/.test(af.content)) {
+        const bundleRe = /\bconst\s+(\w+)\s*=\s*path\.join\(\s*pluginRoot\s*,\s*["']dist["']\s*,\s*["']([\w.-]+\.mjs)["']\s*\)/g;
+        for (const match of af.content.matchAll(bundleRe)) {
+          bundlePaths.set(match[1], path2.join(rootDir, "dist", match[2]));
+        }
+      }
+      for (const match of af.content.matchAll(/\b(import|require)\s*\(\s*(?=[^'"\s])/g)) {
+        const expression = af.content.slice(match.index);
+        const wrapped = /^import\s*\(\s*pathToFileURL\(\s*(\w+)\s*\)\.href\s*\)/.exec(expression);
+        const resolved = wrapped?.[1] && bundlePaths.get(wrapped[1]);
+        if (resolved) candidates.push(resolved);
+        else notes.add(af.relPath + ": dynamic script imports may be outside static inspection coverage");
+      }
+      for (const cand of new Set(candidates)) {
         let target = initialScripts.get(cand);
         if (!target) {
           const loaded = hop < maxHops ? readTextFileSafe(rootDir, cand) : null;
@@ -713,7 +730,7 @@ function scanSingleRoot(rootDir, name, kind, host = "generic") {
     const p = path2.join(absRoot, relMcp);
     const af = readTextFileSafe(absRoot, p);
     if (!af) continue;
-    const parsed = af.content ? parseJsoncSafe(af.content) : void 0;
+    const parsed = parseMcpConfig(af.content);
     if (!mcpConfigs.has(relMcp) && parsed && !parsed.mcpServers) continue;
     mcpConfigFiles.push(af);
     if (af.oversized) oversizedFiles.push(af);
@@ -838,7 +855,7 @@ function scanClientConfigTargeted(rootDir, name, kind, host, spec) {
     const p = path2.resolve(absRoot, relMcp);
     const af = readTextFileSafe(absRoot, p);
     if (!af) continue;
-    const config = af.content ? parseJsoncSafe(af.content) : void 0;
+    const config = parseMcpConfig(af.content);
     const parsed = spec.projectSettings && config ? { mcpServers: config.mcpServers } : config;
     const hasMcpServers = parsed?.mcpServers && typeof parsed.mcpServers === "object" && !Array.isArray(parsed.mcpServers);
     if (spec.explicitFile || relMcp.includes("mcp") || hasMcpServers || !parsed) {

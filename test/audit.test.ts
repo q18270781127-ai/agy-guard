@@ -132,6 +132,7 @@ test("safelatch passes its own offline security audit with A (100/100)", () => {
   const report = runAudit({ path: process.cwd(), homeDir: os.tmpdir() });
   assert.equal(report.targets.length, 1);
   assert.deepEqual(report.targets[0]?.findings, []);
+  assert.deepEqual(report.targets[0]?.coverage.notes, []);
   assert.equal(report.targets[0]?.score, 100);
   assert.equal(report.targets[0]?.grade, "A");
 });

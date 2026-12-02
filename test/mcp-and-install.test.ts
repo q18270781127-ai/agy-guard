@@ -117,7 +117,7 @@ test("plugin manifests comply with Antigravity strict validation requirements", 
     $schema?: string;
     name: string;
     displayName: string;
-    icon?: string;
+    logo?: string;
     suggestedPrompts?: string[];
   };
   assert.equal(plugin.$schema, "https://antigravity.google/schemas/v1/plugin.json");
@@ -125,7 +125,7 @@ test("plugin manifests comply with Antigravity strict validation requirements", 
   assert.match(plugin.name, /^[a-z0-9]+(-[a-z0-9]+)*$/);
   assert.equal(/^(Antigravity|Gemini|Claude|Cursor)/i.test(plugin.displayName), false);
   assert.equal(/(Plugin|MCP)$/i.test(plugin.displayName), false);
-  assert.equal(fs.existsSync(path.join(root, plugin.icon ?? "")), true);
+  assert.equal(fs.existsSync(path.join(root, plugin.logo ?? "")), true);
   assert.equal(plugin.suggestedPrompts?.length, 3);
 
   const mcpCfg = JSON.parse(fs.readFileSync(path.join(root, "mcp_config.json"), "utf8")) as {
