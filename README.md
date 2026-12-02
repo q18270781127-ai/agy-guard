@@ -81,6 +81,8 @@ The scanner reads recognized plugin, hook, MCP, rule, and skill files locally. U
 
 Antigravity’s native `/rewind` misses shell edits. Before supported tool calls execute, SafeLatch attempts to snapshot recognized workspace files within local storage limits.
 
+![Shell rewind flow from PreToolUse parsing through a pre-write snapshot to CLI diff and restore](assets/rewind-flow.svg)
+
 - **Captures Both Structured Edits & Shell Mutations**:
   - Editor tools: `write_file`, `edit_file`, `mcp_agy-fast_fast_apply_edits` (both edited `hunks` AND `verify` shell targets).
   - Shell writes & deletes: output redirections (`>`, `>>`, `1>`, `&>`, `*>`), GNU & macOS BSD `sed -i`, case-sensitive `perl -i`, `tee`, `cp` / `Copy-Item`, PowerShell `Set-Content` / `Add-Content` / `Out-File`, `rm` / `Remove-Item` / `del`, `mv` / `Move-Item`, `git checkout` / `restore`, and `mcp_agy-fast_fast_run_checks` batches.

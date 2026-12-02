@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="title desc">
+  <title id="title">SafeLatch</title>
+  <desc id="desc">Shell-Aware Rewind &amp; Offline MCP/Plugin Security X-Ray. Follow an unintended shell edit from mutation to restore.</desc>
+  <defs>
+    <linearGradient id="background" x2="1" y2="1">
+      <stop stop-color="#0c1e28"/>
+      <stop offset=".62" stop-color="#0a1420"/>
+      <stop offset="1" stop-color="#08131d"/>
+    </linearGradient>
+    <style>
+      text { font-family: 'Segoe UI', system-ui, sans-serif; fill: #f4f8fc; }
+      .mono { font-family: Consolas, 'Liberation Mono', monospace; }
+      .muted { fill: #b1c2d0; }
+      .mint { fill: #77edc5; }
+      .sky { fill: #92ddff; }
+      .amber { fill: #ffcf87; }
+      .panel { fill: #101f2d; stroke: #304959; }
+    </style>
+  </defs>
+  <rect width="1280" height="640" fill="url(#background)"/>
+  <rect x="22" y="22" width="1236" height="596" rx="28" fill="none" stroke="#2c4454"/>
+  <path d="M72 534H1208" stroke="#314756"/>
+  <g transform="translate(61 74) scale(.79)">
+    <defs>
+        <linearGradient id="shieldBg" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#0b1220"/>
+          <stop offset="100%" stop-color="#1e293b"/>
+        </linearGradient>
+        <linearGradient id="emeraldEdge" x1="20" y1="12" x2="108" y2="116" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#34d399"/>
+          <stop offset="100%" stop-color="#059669"/>
+        </linearGradient>
+      </defs>
+      <!-- 1:1 Shield body with ~10% outer padding -->
+      <path
+        d="M64 14 L106 29 V61 C106 87 88 106 64 114 C40 106 22 87 22 61 V29 Z"
+        fill="url(#shieldBg)"
+        stroke="url(#emeraldEdge)"
+        stroke-width="6"
+        stroke-linejoin="round"
+      />
+      <!-- Precision mechanical latch / rewind arc -->
+      <path
+        d="M44 49 A23 23 0 1 1 43 76"
+        fill="none"
+        stroke="#38bdf8"
+        stroke-width="5.5"
+        stroke-linecap="round"
+      />
+      <path
+        d="M37 45 L44 50 L50 43"
+        fill="none"
+        stroke="#38bdf8"
+        stroke-width="5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+      <!-- Center verification check -->
+      <path
+        d="M54 64 L62 72 L78 54"
+        fill="none"
+        stroke="#34d399"
+        stroke-width="6"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+  </g>
+  <text x="72" y="264" font-size="93" font-weight="750" letter-spacing="-4">SafeLatch</text>
+  <text x="78" y="331" font-size="34" font-weight="650">Shell-Aware Rewind</text>
+  <text x="78" y="375" class="muted" font-size="27">&amp; Offline MCP/Plugin Security X-Ray</text>
+  <rect x="694" y="69" width="514" height="414" rx="20" fill="#0a1520" stroke="#386070"/>
+  <path d="M694 116H1208" stroke="#2c4454"/>
+  <circle cx="718" cy="93" r="4.5" fill="#ffcf87"/>
+  <circle cx="734" cy="93" r="4.5" fill="#8cb2c3"/>
+  <circle cx="750" cy="93" r="4.5" fill="#77edc5"/>
+  <text x="778" y="99" class="mono muted" font-size="16">Recover a shell edit</text>
+  <path d="M727 168V411" stroke="#3d5968" stroke-width="2"/>
+  <circle cx="727" cy="170" r="6" fill="#ffcf87" stroke="#0a1520" stroke-width="2"/>
+  <circle cx="727" cy="280" r="6" fill="#a3b9c8" stroke="#0a1520" stroke-width="2"/>
+  <circle cx="727" cy="396" r="6" fill="#77edc5" stroke="#0a1520" stroke-width="2"/>
+  <text x="751" y="171" class="amber" font-size="24" font-weight="650">A shell edit breaks config</text>
+  <text x="751" y="201" class="mono muted" font-size="17">sed -i or &gt; changes config.json</text>
+  <path d="M751 225H1174" stroke="#243b4b"/>
+  <text x="751" y="282" font-size="24" font-weight="650">Native /rewind misses the edit</text>
+  <text x="751" y="312" class="mono muted" font-size="17">Antigravity issue #851</text>
+  <path d="M751 337H1174" stroke="#243b4b"/>
+  <text x="751" y="396" class="mint" font-size="24" font-weight="650">Restore from the pre-write copy</text>
+  <text x="751" y="426" class="mono muted" font-size="17">safelatch restore</text>
+  <g font-size="17" font-weight="600">
+    <rect x="72" y="555" width="167" height="39" rx="9" class="panel"/>
+    <text x="91" y="580" class="mint">0 Runtime Deps</text>
+    <rect x="251" y="555" width="132" height="39" rx="9" class="panel"/>
+    <text x="272" y="580" class="mint">0 Network</text>
+    <rect x="395" y="555" width="67" height="39" rx="9" class="panel"/>
+    <text x="415" y="580" class="muted">MIT</text>
+    <rect x="858" y="555" width="350" height="39" rx="9" class="panel"/>
+    <text x="875" y="580" class="sky">Antigravity / Claude Code / Cursor</text>
+  </g>
+</svg>

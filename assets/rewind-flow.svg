@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="360" viewBox="0 0 960 360" role="img" aria-labelledby="title desc">
+  <title id="title">SafeLatch shell rewind</title>
+  <desc id="desc">PreToolUse parses supported operations, records a content-addressed pre-write snapshot, and makes CLI diff and restore available.</desc>
+  <defs>
+    <linearGradient id="background" x2="1" y2="1">
+      <stop stop-color="#0c1e28"/>
+      <stop offset=".62" stop-color="#0a1420"/>
+      <stop offset="1" stop-color="#08131d"/>
+    </linearGradient>
+    <style>
+      text { font-family: 'Segoe UI', system-ui, sans-serif; fill: #f4f8fc; }
+      .mono { font-family: Consolas, 'Liberation Mono', monospace; }
+      .muted { fill: #b1c2d0; }
+      .mint { fill: #77edc5; }
+      .sky { fill: #92ddff; }
+      .amber { fill: #ffcf87; }
+      .panel { fill: #101f2d; stroke: #304959; }
+    </style>
+  </defs>
+  <rect width="960" height="360" fill="url(#background)"/>
+  <rect x="12" y="12" width="936" height="336" rx="20" fill="none" stroke="#2c4454"/>
+  <text x="32" y="64" font-size="34" font-weight="700" letter-spacing="-.7">Shell rewind</text>
+  <text x="33" y="91" class="muted" font-size="17">From a supported tool call to a verified restore</text>
+  <g fill="none" stroke="#78cdbc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M309 192H330m-6-6 6 6-6 6"/>
+    <path d="M628 192H649m-6-6 6 6-6 6"/>
+  </g>
+  <g>
+    <rect x="32" y="115" width="272" height="153" rx="13" class="panel"/>
+    <rect x="344" y="115" width="272" height="153" rx="13" class="panel"/>
+    <rect x="656" y="115" width="272" height="153" rx="13" class="panel"/>
+  </g>
+  <g class="mono" font-size="15" font-weight="600">
+    <text x="51" y="145" class="sky">PreToolUse</text>
+    <text x="363" y="145" class="sky">sha256</text>
+    <text x="675" y="145" class="mint">CLI only</text>
+  </g>
+  <g font-size="21" font-weight="650">
+    <text x="51" y="180">Parse tool and command</text>
+    <text x="363" y="180">Snapshot before write</text>
+    <text x="675" y="180">Inspect and restore</text>
+  </g>
+  <g class="mono muted" font-size="15">
+    <text x="51" y="216">edit_file</text>
+    <text x="51" y="240">sed -i / &gt; / PowerShell</text>
+    <text x="363" y="216">Content-addressed bytes</text>
+    <text x="363" y="240">~/.safelatch/snapshots</text>
+    <text x="675" y="216">safelatch diff</text>
+    <text x="675" y="240">restore --yes</text>
+  </g>
+  <path d="M32 288H928" stroke="#314756"/>
+  <g font-size="16">
+    <text x="33" y="319" class="mono mint">G004</text>
+    <text x="89" y="319" class="muted">Protect guard configuration</text>
+    <text x="520" y="319" class="mono sky">audit --sarif</text>
+    <text x="658" y="319" class="muted">Export offline audit findings</text>
+  </g>
+</svg>

@@ -81,6 +81,8 @@ SafeLatch 以 **0 第三方运行依赖、0 网络外连、0 `child_process` 调
 
 支持的工具调用执行前，SafeLatch 尝试在本地配额内为识别出的工作区文件创建去重快照。
 
+![Shell 回滚流程，从 PreToolUse 解析、写前快照到 CLI 差异查看和恢复](assets/rewind-flow.svg)
+
 - **同时覆盖文件编辑工具与 Shell 写/删命令**：
   - 编辑工具：`write_file`、`edit_file`、`mcp_agy-fast_fast_apply_edits`（同步涵盖 `hunks` 与 `verify` 命令目标）。
   - Shell 写/改/删：输出重定向（`>`、`>>`、`1>`、`&>`、`*>`）、GNU 与 macOS BSD `sed -i`、大小写敏感 `perl -i`、`tee`、`cp` / `Copy-Item`、PowerShell `Set-Content` / `Add-Content` / `Out-File`、`rm` / `Remove-Item` / `del`、`mv` / `Move-Item`、`git checkout` / `restore` 及 `mcp_agy-fast_fast_run_checks` 批量命令。
