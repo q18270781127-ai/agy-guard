@@ -1797,25 +1797,31 @@ function resolveTargetPath(raw, ctx) {
   }
   return api.isAbsolute(expanded) ? api.normalize(expanded) : api.resolve(ctx.cwd, expanded);
 }
-function resolveRealPathWithMissingTail(targetPath) {
-  try {
-    return fs4.realpathSync(targetPath);
-  } catch {
-    const missing = [];
-    let current = targetPath;
-    while (true) {
-      const parent = path5.dirname(current);
-      if (parent === current) {
-        return targetPath;
-      }
-      missing.unshift(path5.basename(current));
-      current = parent;
+function resolveRealPathWithMissingTail(targetPath, checked) {
+  const realpath = fs4.realpathSync.native ?? fs4.realpathSync;
+  const tail = [];
+  let current = targetPath;
+  while (true) {
+    let base = checked?.get(current);
+    if (base === void 0) {
       try {
-        const realBase = fs4.realpathSync(current);
-        return path5.join(realBase, ...missing);
+        base = realpath(current);
+        checked?.set(current, base);
       } catch {
       }
     }
+    if (base !== void 0) {
+      for (const missing of tail.reverse()) {
+        current = path5.join(current, missing);
+        base = path5.join(base, missing);
+        checked?.set(current, base);
+      }
+      return base;
+    }
+    const parent = path5.dirname(current);
+    if (parent === current) return targetPath;
+    tail.push(path5.basename(current));
+    current = parent;
   }
 }
 function isInsideRoot(targetResolved, rootResolved, platform) {
@@ -1977,19 +1983,22 @@ function isGuardSelfTamperPath(raw, ctx) {
   const resolved = resolveTargetPath(cleaned, ctx);
   if (!resolved) return { matched: false };
   const nativePlatform = platform === (process.platform === "win32" ? "win32" : "posix");
-  const realTarget = nativePlatform ? resolveRealPathWithMissingTail(resolved) : resolved;
+  const checked = /* @__PURE__ */ new Map();
+  const canonical = (entry) => nativePlatform ? resolveRealPathWithMissingTail(entry, checked) : entry;
+  const realTarget = canonical(resolved);
   const geminiHome = ctx.env?.GEMINI_HOME?.trim() || api.join(ctx.homeDir, ".gemini");
   const guardedPluginRoots = [
     resolveTargetPath(api.join(geminiHome, "config", "plugins", "safelatch"), ctx),
     resolveTargetPath(api.join(geminiHome, "config", "plugins", "agy-guard"), ctx)
   ];
   for (const pluginRoot of guardedPluginRoots) {
-    const realRoot = nativePlatform ? resolveRealPathWithMissingTail(pluginRoot) : pluginRoot;
+    const realRoot = canonical(pluginRoot);
     if (isInsideRoot(resolved, pluginRoot, platform) || isInsideRoot(realTarget, realRoot, platform)) {
       return { matched: true, label: "installed SafeLatch plugin directory" };
     }
   }
   const guardedConfigFiles = [
+    ...(ctx.protectedPaths ?? []).map((entry) => resolveTargetPath(entry, ctx)),
     resolveTargetPath(api.join(ctx.homeDir, ".safelatch", "config.json"), ctx),
     resolveTargetPath(api.join(ctx.homeDir, ".agy-guard", "config.json"), ctx),
     resolveTargetPath(api.join(geminiHome, "antigravity", "plugin_data", "safelatch", "config.json"), ctx),
@@ -2005,10 +2014,18 @@ function isGuardSelfTamperPath(raw, ctx) {
     guardedConfigFiles.push(resolveTargetPath(api.join(ws, ".agents", "safelatch.json"), ctx));
     guardedConfigFiles.push(resolveTargetPath(api.join(ws, ".agents", "agy-guard.json"), ctx));
   }
+  for (const dir of ctx.claudeSettingsDirs ?? []) {
+    const realDir = canonical(dir);
+    for (const [file, parent] of [[resolved, dir], [realTarget, realDir]]) {
+      if (/^settings[^\\/]*\.json$/i.test(api.basename(file)) && normalizeForCompare(api.dirname(file), platform) === normalizeForCompare(parent, platform)) {
+        return { matched: true, label: "Claude Code hook settings" };
+      }
+    }
+  }
   const normResolved = normalizeForCompare(resolved, platform);
   const normRealTarget = normalizeForCompare(realTarget, platform);
   for (const cfgFile of guardedConfigFiles) {
-    const realFile = nativePlatform ? resolveRealPathWithMissingTail(cfgFile) : cfgFile;
+    const realFile = canonical(cfgFile);
     if (normResolved === normalizeForCompare(cfgFile, platform) || normRealTarget === normalizeForCompare(realFile, platform)) {
       return { matched: true, label: "SafeLatch configuration file" };
     }
@@ -4157,9 +4174,14 @@ function writeJsonAtomic(filePath, obj) {
     }
   }
 }
+function parseInstallHost(host) {
+  if (host === void 0 || host === "antigravity") return "antigravity";
+  if (host === "claude-code" || host === "cursor" || host === "all") return host;
+  throw new Error("Expected --host antigravity, claude-code, cursor, or all.");
+}
 function resolveInstallTargets(opts = {}) {
   const env = opts.env ?? process.env;
-  const defaultConfigDir = getDefaultGeminiConfigDir(env);
+  const defaultConfigDir = opts.homeDir && !env.GEMINI_HOME?.trim() ? path9.join(opts.homeDir, ".gemini", "config") : getDefaultGeminiConfigDir(env);
   let targetDir = opts.targetDir ? path9.resolve(opts.targetDir) : path9.join(defaultConfigDir, "plugins", PLUGIN_NAME);
   let configPath = path9.join(defaultConfigDir, "config.json");
   if (opts.configArg) {
@@ -4176,20 +4198,15 @@ function resolveInstallTargets(opts = {}) {
   }
   return { targetDir, configPath };
 }
-function runPluginInstall(opts = {}) {
+function copyRuntimeFiles(targetDir) {
   const pkgRoot = resolvePackageRoot();
-  const { targetDir, configPath } = resolveInstallTargets(opts);
-  const lines = [];
   for (const rel of RUNTIME_FILES) {
     const src = path9.join(pkgRoot, rel);
     if (!fs8.existsSync(src)) {
       throw new Error(`Missing required file ${rel}. Run "npm run build" first.`);
     }
   }
-  let existingCfg = null;
-  if (!opts.skipEnable) {
-    existingCfg = readConfigStrict(configPath);
-  }
+  if (path9.resolve(targetDir) === pkgRoot) throw new Error("Installation target must be outside the package root.");
   fs8.mkdirSync(targetDir, { recursive: true });
   for (const rel of RUNTIME_FILES) {
     const src = path9.join(pkgRoot, rel);
@@ -4211,6 +4228,12 @@ function runPluginInstall(opts = {}) {
       fs8.copyFileSync(src, dst);
     }
   }
+}
+function runAntigravityInstall(opts) {
+  const { targetDir, configPath } = resolveInstallTargets(opts);
+  const lines = [];
+  const existingCfg = opts.skipEnable ? null : readConfigStrict(configPath);
+  copyRuntimeFiles(targetDir);
   const pluginsParent = path9.dirname(targetDir);
   const legacyDir = path9.join(pluginsParent, LEGACY_PLUGIN_NAME);
   if (path9.basename(targetDir) === PLUGIN_NAME && legacyDir !== targetDir && fs8.existsSync(legacyDir)) {
@@ -4230,10 +4253,9 @@ function runPluginInstall(opts = {}) {
   if (!opts.skipEnable) {
     lines.push(`Enabled ${PLUGIN_NAME} in ${configPath}`);
   }
-  return { stdout: `${lines.join("\n")}
-`, exitCode: 0 };
+  return lines.join("\n");
 }
-function runPluginUninstall(opts = {}) {
+function runAntigravityUninstall(opts) {
   const { targetDir, configPath } = resolveInstallTargets(opts);
   const lines = [];
   if (fs8.existsSync(targetDir)) {
@@ -4254,8 +4276,106 @@ function runPluginUninstall(opts = {}) {
       }
     }
   }
-  return { stdout: `${lines.join("\n")}
-`, exitCode: 0 };
+  return lines.join("\n");
+}
+function hookOptions(value, field) {
+  if (value === void 0) return {};
+  if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  throw new Error(`Refusing to replace invalid ${field}`);
+}
+function hookList(value, field) {
+  if (value === void 0) return [];
+  if (Array.isArray(value)) return value;
+  throw new Error(`Refusing to replace invalid ${field}`);
+}
+function matchesCommand(value, command) {
+  return Boolean(value && typeof value === "object" && value.command === command);
+}
+function prepareExternalHost(host, opts, install) {
+  const env = opts.env ?? process.env;
+  const home = opts.homeDir ?? resolveHomeDir(env);
+  const defaultDir = host === "claude-code" && env.CLAUDE_CONFIG_DIR?.trim() ? path9.resolve(env.CLAUDE_CONFIG_DIR) : path9.join(home, host === "claude-code" ? ".claude" : ".cursor");
+  const fileName = host === "claude-code" ? "settings.json" : "hooks.json";
+  const config = opts.configArg ? path9.resolve(opts.configArg) : defaultDir;
+  const configPath = config.toLowerCase().endsWith(".json") ? config : path9.join(config, fileName);
+  const target = opts.targetDir ? path9.resolve(opts.targetDir) : path9.join(path9.dirname(configPath), PLUGIN_NAME);
+  const commandPath = path9.join(target, "scripts", "hook.mjs").replaceAll(path9.sep, "/");
+  const hookConfig = path9.resolve(configPath).replaceAll(path9.sep, "/");
+  if (/["$`\r\n]/.test(commandPath + hookConfig)) throw new Error("Hook paths contain unsupported shell characters.");
+  const commandFor = (mode) => `node "${commandPath}" ${mode} "${hookConfig}"`;
+  const editConfig = !opts.skipEnable || !install;
+  const cfg = editConfig ? readConfigStrict(configPath) : {};
+  const before = JSON.stringify(cfg);
+  const hooks = hookOptions(cfg.hooks, "hooks");
+  if (host === "claude-code" && editConfig) {
+    const command = commandFor("claude-pre-tool-use");
+    const original = hookList(hooks.PreToolUse, "hooks.PreToolUse");
+    let found = false;
+    const entries = original.flatMap((entry) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [entry];
+      const group = entry;
+      const nested = Array.isArray(group.hooks) ? group.hooks : [];
+      const remaining = nested.filter((hook) => !matchesCommand(hook, command));
+      if (remaining.length === nested.length) return [entry];
+      found = true;
+      if (install) return [entry];
+      return remaining.length ? [{ ...group, hooks: remaining }] : [];
+    });
+    if (install && !found) entries.push({
+      matcher: "Bash|Write|Edit|MultiEdit|mcp__.*",
+      hooks: [{ type: "command", command }]
+    });
+    if (install || found) {
+      if (entries.length) hooks.PreToolUse = entries;
+      else delete hooks.PreToolUse;
+      cfg.hooks = hooks;
+    }
+  }
+  if (host === "cursor" && editConfig) {
+    if (cfg.version !== void 0 && cfg.version !== 1) throw new Error("Unsupported Cursor hooks config version.");
+    for (const [event, mode] of [
+      ["beforeShellExecution", "cursor-before-shell"],
+      ["beforeMCPExecution", "cursor-before-mcp"]
+    ]) {
+      const command = commandFor(mode);
+      const original = hookList(hooks[event], "hooks." + event);
+      if (install) {
+        hooks[event] = original.some((hook) => matchesCommand(hook, command)) ? original : [...original, { command }];
+        cfg.hooks = hooks;
+        cfg.version ??= 1;
+      } else {
+        const remaining = original.filter((hook) => !matchesCommand(hook, command));
+        if (remaining.length === original.length) continue;
+        if (remaining.length) hooks[event] = remaining;
+        else delete hooks[event];
+      }
+    }
+  }
+  return () => {
+    if (install) copyRuntimeFiles(target);
+    if (JSON.stringify(cfg) !== before) writeJsonAtomic(configPath, cfg);
+    return `${host}: ${install ? "installed" : "unregistered"} SafeLatch hooks in ${configPath}`;
+  };
+}
+function runHostInstaller(opts, install) {
+  const host = opts.host ?? "antigravity";
+  if (host === "all" && (opts.configArg || opts.targetDir)) {
+    throw new Error("--host all uses the default config and installation path for each host.");
+  }
+  const external = host === "all" ? ["claude-code", "cursor"] : host === "antigravity" ? [] : [host];
+  const planned = external.map((item) => prepareExternalHost(item, opts, install));
+  const lines = [];
+  if (host === "all" || host === "antigravity") {
+    lines.push(install ? runAntigravityInstall(opts) : runAntigravityUninstall(opts));
+  }
+  for (const apply of planned) lines.push(apply());
+  return { stdout: lines.join("\n") + "\n", exitCode: 0 };
+}
+function runPluginInstall(opts = {}) {
+  return runHostInstaller(opts, true);
+}
+function runPluginUninstall(opts = {}) {
+  return runHostInstaller(opts, false);
 }
 
 // src/cli/runner.ts
@@ -4280,9 +4400,9 @@ function formatHelp() {
     "  safelatch restore <id> [--file <rel>] [--dry-run] [--yes] [--force]",
     "                                               Restore files from a snapshot",
     "  safelatch check <command> [--json]           Dry-run evaluate a shell command",
-    "  safelatch install [--config <dir>] [--target <dir>] [--skip-enable]",
+    "  safelatch install [--host antigravity|claude-code|cursor|all] [--config <dir>] [--target <dir>] [--skip-enable]",
     "                                               Install SafeLatch plugin into Antigravity config",
-    "  safelatch uninstall [--config <dir>] [--target <dir>]",
+    "  safelatch uninstall [--host antigravity|claude-code|cursor|all] [--config <dir>] [--target <dir>]",
     "                                               Uninstall SafeLatch plugin from Antigravity config",
     "  safelatch status                             Show active configuration and data dir",
     "  safelatch --help | --version"
@@ -4314,7 +4434,9 @@ function runCli(argv, opts = {}) {
     const configArg = getFlagValue(rest, "--config");
     const skipEnable = rest.includes("--skip-enable");
     try {
-      const res2 = cmd === "install" ? runPluginInstall({ targetDir, configArg, skipEnable, env }) : runPluginUninstall({ targetDir, configArg, env });
+      const hostValue = getFlagValue(rest, "--host");
+      const host = parseInstallHost(hostValue ?? (rest.includes("--host") ? "" : void 0));
+      const res2 = cmd === "install" ? runPluginInstall({ targetDir, configArg, skipEnable, env, homeDir, host }) : runPluginUninstall({ targetDir, configArg, env, homeDir, host });
       return { exitCode: res2.exitCode, stdout: res2.stdout, stderr: "" };
     } catch (err) {
       return { exitCode: 1, stdout: "", stderr: `${String(err)}

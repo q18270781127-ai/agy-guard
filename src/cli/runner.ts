@@ -5,7 +5,7 @@ import type { PathContext } from "../guard/paths.js";
 import { evaluateCommand } from "../guard/rules.js";
 import { resolveEffectiveDecision } from "../i18n.js";
 import { diffSnapshot, listSnapshots, restoreSnapshot } from "../snapshot/store.js";
-import { runPluginInstall, runPluginUninstall } from "./install-plugin.js";
+import { parseInstallHost, runPluginInstall, runPluginUninstall } from "./install-plugin.js";
 
 export interface CliResult {
   exitCode: number;
@@ -42,9 +42,9 @@ function formatHelp(): string {
     "  safelatch restore <id> [--file <rel>] [--dry-run] [--yes] [--force]",
     "                                               Restore files from a snapshot",
     "  safelatch check <command> [--json]           Dry-run evaluate a shell command",
-    "  safelatch install [--config <dir>] [--target <dir>] [--skip-enable]",
+    "  safelatch install [--host antigravity|claude-code|cursor|all] [--config <dir>] [--target <dir>] [--skip-enable]",
     "                                               Install SafeLatch plugin into Antigravity config",
-    "  safelatch uninstall [--config <dir>] [--target <dir>]",
+    "  safelatch uninstall [--host antigravity|claude-code|cursor|all] [--config <dir>] [--target <dir>]",
     "                                               Uninstall SafeLatch plugin from Antigravity config",
     "  safelatch status                             Show active configuration and data dir",
     "  safelatch --help | --version",
@@ -79,10 +79,12 @@ export function runCli(argv: string[], opts: CliOptions = {}): CliResult {
     const configArg = getFlagValue(rest, "--config");
     const skipEnable = rest.includes("--skip-enable");
     try {
+      const hostValue = getFlagValue(rest, "--host");
+      const host = parseInstallHost(hostValue ?? (rest.includes("--host") ? "" : undefined));
       const res =
         cmd === "install"
-          ? runPluginInstall({ targetDir, configArg, skipEnable, env })
-          : runPluginUninstall({ targetDir, configArg, env });
+          ? runPluginInstall({ targetDir, configArg, skipEnable, env, homeDir, host })
+          : runPluginUninstall({ targetDir, configArg, env, homeDir, host });
       return { exitCode: res.exitCode, stdout: res.stdout, stderr: "" };
     } catch (err) {
       return { exitCode: 1, stdout: "", stderr: `${String(err)}\n` };

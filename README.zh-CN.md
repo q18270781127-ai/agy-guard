@@ -4,12 +4,13 @@
 
 # SafeLatch (`safelatch`)
 
-**为 Antigravity 支持的 Shell 文件改动自动创建快照，出错时可撤销。同时在本地审计 Antigravity、Claude Code 和 Cursor 的插件与 MCP 配置。**
+**为支持的 Shell 文件改动自动创建快照，出错时可撤销。在本地审计 Antigravity、Claude Code 和 Cursor 的插件与 MCP 配置。**
 
 | 宿主 | SafeLatch 支持范围 |
 | :--- | :--- |
 | Antigravity | Shell 回滚、运行时拦截、离线审计 |
-| Claude Code / Cursor | 离线审计 |
+| Claude Code | Shell 与结构化编辑快照、运行时拦截、离线审计 |
+| Cursor | Shell 快照、运行时拦截、离线审计 |
 
 [已在用 cc-safety-net？查看共存方式。](COMPARISONS.md#2-safelatch-vs-kenryu42cc-safety-net)
 
@@ -45,6 +46,8 @@ npx -y safelatch@0.2.1 install
 <div align="center">
   <img src="assets/demo.svg" alt="SafeLatch 演示：Shell 快照回滚、离线审计与跨壳运行时防护" width="820" />
 </div>
+
+从本地源码构建后，用 `node dist/cli.mjs install --host claude-code`、`--host cursor` 或 `--host all` 注册宿主钩子。卸载时用 `uninstall` 和相同的宿主选项，已有钩子会保留。Claude Code 的 Bash、Write、Edit、MultiEdit 共用快照存储。Cursor 捕获 Shell 写入，并检查载荷中存在的本地 MCP 启动命令。确认提示由 Cursor 的权限模式处理。通用 MCP 调用缺少可供回滚的文件目标。
 
 ---
 

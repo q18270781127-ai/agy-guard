@@ -3,6 +3,7 @@ import {
   handleSessionStartPayload,
   type HookInputPayload,
 } from "./handler.js";
+import { handleHostPreToolUse, hookFailureResponse } from "./protocol.js";
 
 interface StdinReadResult {
   raw: string;
@@ -55,7 +56,13 @@ async function runCliHook(): Promise<void> {
   const out =
     mode === "session-start"
       ? handleSessionStartPayload(payload, { parseError })
-      : handlePreToolUsePayload(payload, { parseError });
+      : parseError
+        ? mode === "pre-tool-use" ? handlePreToolUsePayload(payload, { parseError }) : hookFailureResponse(mode, parseError)
+        : handleHostPreToolUse(payload as Record<string, unknown>, {
+            mode,
+            entrypoint: process.argv[1],
+            protectedPaths: process.argv[3] ? [process.argv[3]] : [],
+          });
 
   process.stdout.write(`${JSON.stringify(out)}\n`, () => {
     process.exit(0);

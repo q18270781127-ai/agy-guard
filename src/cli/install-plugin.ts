@@ -78,6 +78,17 @@ export interface PluginInstallOptions {
   configArg?: string;
   skipEnable?: boolean;
   env?: NodeJS.ProcessEnv;
+  homeDir?: string;
+  host?: InstallHost;
+}
+
+type InstallHost = "antigravity" | "claude-code" | "cursor" | "all";
+type ExternalHost = "claude-code" | "cursor";
+
+export function parseInstallHost(host?: string): InstallHost {
+  if (host === undefined || host === "antigravity") return "antigravity";
+  if (host === "claude-code" || host === "cursor" || host === "all") return host;
+  throw new Error("Expected --host antigravity, claude-code, cursor, or all.");
 }
 
 export interface ResolvedInstallTargets {
@@ -87,7 +98,8 @@ export interface ResolvedInstallTargets {
 
 export function resolveInstallTargets(opts: PluginInstallOptions = {}): ResolvedInstallTargets {
   const env = opts.env ?? process.env;
-  const defaultConfigDir = getDefaultGeminiConfigDir(env);
+  const defaultConfigDir = opts.homeDir && !env.GEMINI_HOME?.trim()
+    ? path.join(opts.homeDir, ".gemini", "config") : getDefaultGeminiConfigDir(env);
   let targetDir = opts.targetDir ? path.resolve(opts.targetDir) : path.join(defaultConfigDir, "plugins", PLUGIN_NAME);
   let configPath = path.join(defaultConfigDir, "config.json");
 
@@ -109,11 +121,8 @@ export function resolveInstallTargets(opts: PluginInstallOptions = {}): Resolved
   return { targetDir, configPath };
 }
 
-export function runPluginInstall(opts: PluginInstallOptions = {}): { stdout: string; exitCode: number } {
+function copyRuntimeFiles(targetDir: string): void {
   const pkgRoot = resolvePackageRoot();
-  const { targetDir, configPath } = resolveInstallTargets(opts);
-  const lines: string[] = [];
-
   for (const rel of RUNTIME_FILES) {
     const src = path.join(pkgRoot, rel);
     if (!fs.existsSync(src)) {
@@ -121,11 +130,7 @@ export function runPluginInstall(opts: PluginInstallOptions = {}): { stdout: str
     }
   }
 
-  let existingCfg: Record<string, unknown> | null = null;
-  if (!opts.skipEnable) {
-    existingCfg = readConfigStrict(configPath);
-  }
-
+  if (path.resolve(targetDir) === pkgRoot) throw new Error("Installation target must be outside the package root.");
   fs.mkdirSync(targetDir, { recursive: true });
   for (const rel of RUNTIME_FILES) {
     const src = path.join(pkgRoot, rel);
@@ -150,6 +155,13 @@ export function runPluginInstall(opts: PluginInstallOptions = {}): { stdout: str
     }
   }
 
+}
+
+function runAntigravityInstall(opts: PluginInstallOptions): string {
+  const { targetDir, configPath } = resolveInstallTargets(opts);
+  const lines: string[] = [];
+  const existingCfg = opts.skipEnable ? null : readConfigStrict(configPath);
+  copyRuntimeFiles(targetDir);
   const pluginsParent = path.dirname(targetDir);
   const legacyDir = path.join(pluginsParent, LEGACY_PLUGIN_NAME);
   if (path.basename(targetDir) === PLUGIN_NAME && legacyDir !== targetDir && fs.existsSync(legacyDir)) {
@@ -174,10 +186,10 @@ export function runPluginInstall(opts: PluginInstallOptions = {}): { stdout: str
   if (!opts.skipEnable) {
     lines.push(`Enabled ${PLUGIN_NAME} in ${configPath}`);
   }
-  return { stdout: `${lines.join("\n")}\n`, exitCode: 0 };
+  return lines.join("\n");
 }
 
-export function runPluginUninstall(opts: PluginInstallOptions = {}): { stdout: string; exitCode: number } {
+function runAntigravityUninstall(opts: PluginInstallOptions): string {
   const { targetDir, configPath } = resolveInstallTargets(opts);
   const lines: string[] = [];
 
@@ -200,7 +212,116 @@ export function runPluginUninstall(opts: PluginInstallOptions = {}): { stdout: s
       }
     }
   }
-  return { stdout: `${lines.join("\n")}\n`, exitCode: 0 };
+  return lines.join("\n");
+}
+
+function hookOptions(value: unknown, field: string): Record<string, unknown> {
+  if (value === undefined) return {};
+  if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+  throw new Error(`Refusing to replace invalid ${field}`);
+}
+
+function hookList(value: unknown, field: string): unknown[] {
+  if (value === undefined) return [];
+  if (Array.isArray(value)) return value;
+  throw new Error(`Refusing to replace invalid ${field}`);
+}
+
+function matchesCommand(value: unknown, command: string): boolean {
+  return Boolean(value && typeof value === "object" && (value as { command?: string }).command === command);
+}
+
+function prepareExternalHost(host: ExternalHost, opts: PluginInstallOptions, install: boolean) {
+  const env = opts.env ?? process.env;
+  const home = opts.homeDir ?? resolveHomeDir(env);
+  const defaultDir = host === "claude-code" && env.CLAUDE_CONFIG_DIR?.trim()
+    ? path.resolve(env.CLAUDE_CONFIG_DIR) : path.join(home, host === "claude-code" ? ".claude" : ".cursor");
+  const fileName = host === "claude-code" ? "settings.json" : "hooks.json";
+  const config = opts.configArg ? path.resolve(opts.configArg) : defaultDir;
+  const configPath = config.toLowerCase().endsWith(".json") ? config : path.join(config, fileName);
+  const target = opts.targetDir ? path.resolve(opts.targetDir) : path.join(path.dirname(configPath), PLUGIN_NAME);
+  const commandPath = path.join(target, "scripts", "hook.mjs").replaceAll(path.sep, "/");
+  const hookConfig = path.resolve(configPath).replaceAll(path.sep, "/");
+  if (/["$`\r\n]/.test(commandPath + hookConfig)) throw new Error("Hook paths contain unsupported shell characters.");
+  const commandFor = (mode: string) => `node "${commandPath}" ${mode} "${hookConfig}"`;
+  const editConfig = !opts.skipEnable || !install;
+  const cfg = editConfig ? readConfigStrict(configPath) : {};
+  const before = JSON.stringify(cfg);
+  const hooks = hookOptions(cfg.hooks, "hooks");
+
+  if (host === "claude-code" && editConfig) {
+    const command = commandFor("claude-pre-tool-use");
+    const original = hookList(hooks.PreToolUse, "hooks.PreToolUse");
+    let found = false;
+    const entries = original.flatMap((entry) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [entry];
+      const group = entry as Record<string, unknown>;
+      const nested = Array.isArray(group.hooks) ? group.hooks : [];
+      const remaining = nested.filter((hook) => !matchesCommand(hook, command));
+      if (remaining.length === nested.length) return [entry];
+      found = true;
+      if (install) return [entry];
+      return remaining.length ? [{ ...group, hooks: remaining }] : [];
+    });
+    if (install && !found) entries.push({
+      matcher: "Bash|Write|Edit|MultiEdit|mcp__.*",
+      hooks: [{ type: "command", command }],
+    });
+    if (install || found) {
+      if (entries.length) hooks.PreToolUse = entries;
+      else delete hooks.PreToolUse;
+      cfg.hooks = hooks;
+    }
+  }
+
+  if (host === "cursor" && editConfig) {
+    if (cfg.version !== undefined && cfg.version !== 1) throw new Error("Unsupported Cursor hooks config version.");
+    for (const [event, mode] of [
+      ["beforeShellExecution", "cursor-before-shell"], ["beforeMCPExecution", "cursor-before-mcp"],
+    ] as const) {
+      const command = commandFor(mode);
+      const original = hookList(hooks[event], "hooks." + event);
+      if (install) {
+        hooks[event] = original.some((hook) => matchesCommand(hook, command)) ? original : [...original, { command }];
+        cfg.hooks = hooks;
+        cfg.version ??= 1;
+      } else {
+        const remaining = original.filter((hook) => !matchesCommand(hook, command));
+        if (remaining.length === original.length) continue;
+        if (remaining.length) hooks[event] = remaining;
+        else delete hooks[event];
+      }
+    }
+  }
+
+  return () => {
+    if (install) copyRuntimeFiles(target);
+    if (JSON.stringify(cfg) !== before) writeJsonAtomic(configPath, cfg);
+    return `${host}: ${install ? "installed" : "unregistered"} SafeLatch hooks in ${configPath}`;
+  };
+}
+
+function runHostInstaller(opts: PluginInstallOptions, install: boolean) {
+  const host = opts.host ?? "antigravity";
+  if (host === "all" && (opts.configArg || opts.targetDir)) {
+    throw new Error("--host all uses the default config and installation path for each host.");
+  }
+  const external: ExternalHost[] = host === "all" ? ["claude-code", "cursor"] : host === "antigravity" ? [] : [host];
+  const planned = external.map((item) => prepareExternalHost(item, opts, install));
+  const lines: string[] = [];
+  if (host === "all" || host === "antigravity") {
+    lines.push(install ? runAntigravityInstall(opts) : runAntigravityUninstall(opts));
+  }
+  for (const apply of planned) lines.push(apply());
+  return { stdout: lines.join("\n") + "\n", exitCode: 0 };
+}
+
+export function runPluginInstall(opts: PluginInstallOptions = {}) {
+  return runHostInstaller(opts, true);
+}
+
+export function runPluginUninstall(opts: PluginInstallOptions = {}) {
+  return runHostInstaller(opts, false);
 }
 
 export function runPluginStatus(opts: PluginInstallOptions = {}): { stdout: string; exitCode: number } {

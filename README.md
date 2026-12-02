@@ -4,12 +4,13 @@
 
 # SafeLatch (`safelatch`)
 
-**Automatically snapshot and undo supported shell file changes in Antigravity. Audit local plugin and MCP configuration across Antigravity, Claude Code, and Cursor.**
+**Snapshot and undo supported shell file changes. Audit local plugin and MCP configuration across Antigravity, Claude Code, and Cursor.**
 
 | Host | SafeLatch support |
 | :--- | :--- |
 | Antigravity | Shell rewind, runtime guard, and offline audit |
-| Claude Code / Cursor | Offline audit |
+| Claude Code | Shell and structured edit snapshots, runtime guard, and offline audit |
+| Cursor | Shell snapshots and runtime guard, plus offline audit |
 
 [Already using cc-safety-net? See how the two tools can coexist.](COMPARISONS.md#2-safelatch-vs-kenryu42cc-safety-net)
 
@@ -45,6 +46,8 @@ npx -y safelatch@0.2.1 install
 <div align="center">
   <img src="assets/demo.svg" alt="SafeLatch terminal demo showing shell rewind, offline audit, and runtime guard" width="820" />
 </div>
+
+From a local checkout after building, register the additional host hooks with `node dist/cli.mjs install --host claude-code`, `--host cursor`, or `--host all`. Use the same host with `uninstall` to remove SafeLatch registrations. Existing hooks stay registered. Claude Code Bash, Write, Edit, and MultiEdit use the shared snapshot store. Cursor captures shell writes and evaluates local MCP launcher metadata when present. Cursor handles approval in the selected permission mode. General MCP calls lack file targets for rewind.
 
 ---
 

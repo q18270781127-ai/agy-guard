@@ -249,8 +249,8 @@ test("self-protection resolves an installed directory junction or symlink", (t) 
     } catch (error) {
       if (!["EPERM", "EACCES", "ENOSYS"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
       // Some Windows runners forbid creating reparse points. Simulate only the link resolution.
-      const realpath = fs.realpathSync;
-      t.mock.method(fs, "realpathSync", (target: string) => target === link ? realpath(installed) : realpath(target));
+      const realpath = fs.realpathSync.native;
+      t.mock.method(fs.realpathSync, "native", (target: string) => target === link ? realpath(installed) : realpath(target));
     }
     const ctx = { cwd: ws, workspacePaths: [ws], homeDir: tmp, env: {} };
     const match = evaluateFileWrite(["linked/future.txt"], ctx);

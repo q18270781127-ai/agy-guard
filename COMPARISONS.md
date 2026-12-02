@@ -1,6 +1,6 @@
 # SafeLatch vs. Alternatives
 
-SafeLatch v0.2.1 snapshots supported shell file changes in Antigravity so they can be undone. Antigravity supports rewind, runtime guarding, and offline audit. Claude Code and Cursor support offline audit. See [running alongside cc-safety-net](#2-safelatch-vs-kenryu42cc-safety-net).
+SafeLatch v0.2.1 snapshots supported shell file changes in Antigravity so they can be undone. Antigravity supports rewind, runtime guarding, and offline audit. Claude Code also supports Bash and structured edit snapshots with the runtime guard. Cursor supports shell snapshots and permission decisions. All three support offline audit. See [running alongside cc-safety-net](#2-safelatch-vs-kenryu42cc-safety-net).
 
 ## Quick Matrix
 

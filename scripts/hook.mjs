@@ -15,7 +15,15 @@ function failSafe(reason) {
     process.stdout.write("{}\n");
     return;
   }
-  process.stdout.write(`${JSON.stringify({ decision: "ask", reason })}\n`);
+  if (mode === "claude-pre-tool-use") {
+    process.stdout.write(JSON.stringify({
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason },
+    }) + "\n");
+  } else if (mode.startsWith("cursor-before-")) {
+    process.stdout.write(JSON.stringify({ permission: "ask", user_message: reason, agent_message: reason }) + "\n");
+  } else {
+    process.stdout.write(`${JSON.stringify({ decision: "ask", reason })}\n`);
+  }
 }
 
 let validRoot = false;

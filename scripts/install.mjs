@@ -2,7 +2,7 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -213,9 +213,17 @@ async function statusPlugin(targetDir, configPath) {
 }
 
 async function main() {
+  const args = process.argv.slice(2);
+  if (args.includes("--host") && !args.includes("--help") && !args.includes("-h")) {
+    const cli = path.join(REPO_ROOT, "dist", "cli.mjs");
+    const command = args[0]?.startsWith("-") ? ["install", ...args] : args;
+    process.argv = [process.execPath, cli, ...command];
+    await import(pathToFileURL(cli).href);
+    return;
+  }
   const { command, targetDir, configPath, skipEnable } = parseCliArgs(process.argv);
   if (command === "help") {
-    console.log("Usage: node scripts/install.mjs [install|uninstall|status] [--target <dir>] [--config <path|dir>] [--skip-enable]");
+    console.log("Usage: node scripts/install.mjs [install|uninstall|status] [--host antigravity|claude-code|cursor|all] [--target <dir>] [--config <path|dir>] [--skip-enable]");
     return;
   }
   if (command === "install") {

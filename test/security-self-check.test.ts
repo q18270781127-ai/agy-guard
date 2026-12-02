@@ -120,7 +120,8 @@ test("release versions, readme scope, and initial demo frame stay in sync", asyn
   for (const file of ["README.md", "README.zh-CN.md"]) {
     const readme = await read(file);
     const opening = readme.slice(0, readme.indexOf("## "));
-    assert.match(opening, /Claude Code \/ Cursor/);
+    assert.match(opening, /\| Claude Code \|/);
+    assert.match(opening, /\| Cursor \|/);
     assert.match(opening, /COMPARISONS\.md#2-safelatch-vs-kenryu42cc-safety-net/);
     assert.match(readme, /GitHub Code Security/);
     assert.doesNotMatch(readme, /0\.2\.0|Human-Only/);

@@ -303,25 +303,31 @@ function resolveTargetPath(raw, ctx) {
   }
   return api.isAbsolute(expanded) ? api.normalize(expanded) : api.resolve(ctx.cwd, expanded);
 }
-function resolveRealPathWithMissingTail(targetPath) {
-  try {
-    return fs2.realpathSync(targetPath);
-  } catch {
-    const missing = [];
-    let current = targetPath;
-    while (true) {
-      const parent = path2.dirname(current);
-      if (parent === current) {
-        return targetPath;
-      }
-      missing.unshift(path2.basename(current));
-      current = parent;
+function resolveRealPathWithMissingTail(targetPath, checked) {
+  const realpath = fs2.realpathSync.native ?? fs2.realpathSync;
+  const tail = [];
+  let current = targetPath;
+  while (true) {
+    let base = checked?.get(current);
+    if (base === void 0) {
       try {
-        const realBase = fs2.realpathSync(current);
-        return path2.join(realBase, ...missing);
+        base = realpath(current);
+        checked?.set(current, base);
       } catch {
       }
     }
+    if (base !== void 0) {
+      for (const missing of tail.reverse()) {
+        current = path2.join(current, missing);
+        base = path2.join(base, missing);
+        checked?.set(current, base);
+      }
+      return base;
+    }
+    const parent = path2.dirname(current);
+    if (parent === current) return targetPath;
+    tail.push(path2.basename(current));
+    current = parent;
   }
 }
 function isInsideRoot(targetResolved, rootResolved, platform) {
@@ -483,19 +489,22 @@ function isGuardSelfTamperPath(raw, ctx) {
   const resolved = resolveTargetPath(cleaned, ctx);
   if (!resolved) return { matched: false };
   const nativePlatform = platform === (process.platform === "win32" ? "win32" : "posix");
-  const realTarget = nativePlatform ? resolveRealPathWithMissingTail(resolved) : resolved;
+  const checked = /* @__PURE__ */ new Map();
+  const canonical = (entry) => nativePlatform ? resolveRealPathWithMissingTail(entry, checked) : entry;
+  const realTarget = canonical(resolved);
   const geminiHome = ctx.env?.GEMINI_HOME?.trim() || api.join(ctx.homeDir, ".gemini");
   const guardedPluginRoots = [
     resolveTargetPath(api.join(geminiHome, "config", "plugins", "safelatch"), ctx),
     resolveTargetPath(api.join(geminiHome, "config", "plugins", "agy-guard"), ctx)
   ];
   for (const pluginRoot of guardedPluginRoots) {
-    const realRoot = nativePlatform ? resolveRealPathWithMissingTail(pluginRoot) : pluginRoot;
+    const realRoot = canonical(pluginRoot);
     if (isInsideRoot(resolved, pluginRoot, platform) || isInsideRoot(realTarget, realRoot, platform)) {
       return { matched: true, label: "installed SafeLatch plugin directory" };
     }
   }
   const guardedConfigFiles = [
+    ...(ctx.protectedPaths ?? []).map((entry) => resolveTargetPath(entry, ctx)),
     resolveTargetPath(api.join(ctx.homeDir, ".safelatch", "config.json"), ctx),
     resolveTargetPath(api.join(ctx.homeDir, ".agy-guard", "config.json"), ctx),
     resolveTargetPath(api.join(geminiHome, "antigravity", "plugin_data", "safelatch", "config.json"), ctx),
@@ -511,10 +520,18 @@ function isGuardSelfTamperPath(raw, ctx) {
     guardedConfigFiles.push(resolveTargetPath(api.join(ws, ".agents", "safelatch.json"), ctx));
     guardedConfigFiles.push(resolveTargetPath(api.join(ws, ".agents", "agy-guard.json"), ctx));
   }
+  for (const dir of ctx.claudeSettingsDirs ?? []) {
+    const realDir = canonical(dir);
+    for (const [file, parent] of [[resolved, dir], [realTarget, realDir]]) {
+      if (/^settings[^\\/]*\.json$/i.test(api.basename(file)) && normalizeForCompare(api.dirname(file), platform) === normalizeForCompare(parent, platform)) {
+        return { matched: true, label: "Claude Code hook settings" };
+      }
+    }
+  }
   const normResolved = normalizeForCompare(resolved, platform);
   const normRealTarget = normalizeForCompare(realTarget, platform);
   for (const cfgFile of guardedConfigFiles) {
-    const realFile = nativePlatform ? resolveRealPathWithMissingTail(cfgFile) : cfgFile;
+    const realFile = canonical(cfgFile);
     if (normResolved === normalizeForCompare(cfgFile, platform) || normRealTarget === normalizeForCompare(realFile, platform)) {
       return { matched: true, label: "SafeLatch configuration file" };
     }
@@ -2399,6 +2416,8 @@ function handlePreToolUsePayload(payload, opts = {}) {
     const { toolName, args } = unwrapToolCall(payload);
     const commandLines = extractCommandLines(toolName, args);
     const fileTargets = extractFileTargets(toolName, args, ctx);
+    ctx.protectedPaths = opts.protectedPaths;
+    ctx.claudeSettingsDirs = opts.claudeSettingsDirs;
     let match = null;
     for (const cmdLine of commandLines) {
       const m = evaluateCommand(cmdLine, ctx, config);
@@ -2468,6 +2487,82 @@ function handlePreToolUsePayload(payload, opts = {}) {
   }
 }
 
+// src/hook/protocol.ts
+import path6 from "node:path";
+function cursorMode(mode) {
+  return mode === "cursor-before-shell" || mode === "cursor-before-mcp";
+}
+function detectHostProtocol(payload, mode) {
+  if (mode === "claude-pre-tool-use") return "claude-code";
+  if (cursorMode(mode)) return "cursor";
+  if (payload.hookEventName !== void 0 || payload.toolCall !== void 0) return "antigravity";
+  if (payload.hook_event_name === "PreToolUse" && typeof payload.tool_name === "string") return "claude-code";
+  if (payload.hook_event_name === "beforeShellExecution" || payload.hook_event_name === "beforeMCPExecution") return "cursor";
+  return "antigravity";
+}
+function hookFailureResponse(mode, reason) {
+  if (mode === "session-start") return {};
+  if (mode === "claude-pre-tool-use") {
+    return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason } };
+  }
+  if (cursorMode(mode)) return { permission: "ask", user_message: reason, agent_message: reason };
+  return { decision: "ask", reason };
+}
+function handleHostPreToolUse(payload, opts = {}) {
+  const host = detectHostProtocol(payload, opts.mode);
+  if (host === "antigravity") return handlePreToolUsePayload(payload, opts);
+  const env = opts.env ?? process.env;
+  const homeDir = opts.homeDir ?? resolveHomeDir(env);
+  const workspacePaths = Array.isArray(payload.workspace_roots) ? payload.workspace_roots.filter((entry) => typeof entry === "string" && path6.isAbsolute(entry)) : [];
+  const cwd = typeof payload.cwd === "string" && path6.isAbsolute(payload.cwd) ? payload.cwd : workspacePaths[0] ?? process.cwd();
+  const roots = workspacePaths.length ? workspacePaths : [cwd];
+  const normalized = {
+    cwd,
+    workspacePaths: roots,
+    conversationId: typeof payload.session_id === "string" ? payload.session_id : void 0
+  };
+  const protectedPaths = [...opts.protectedPaths ?? []];
+  if (opts.entrypoint) {
+    const root = path6.resolve(path6.dirname(opts.entrypoint), "..");
+    protectedPaths.push(path6.join(root, "scripts", "hook.mjs"), path6.join(root, "dist", "hook.mjs"));
+  }
+  if (host === "claude-code") {
+    const tool = payload.tool_name;
+    const input = payload.tool_input && typeof payload.tool_input === "object" ? payload.tool_input : {};
+    if (tool === "Bash") normalized.toolCall = { name: "run_command", args: { CommandLine: input.command } };
+    else if (tool === "Write" || tool === "Edit" || tool === "MultiEdit") {
+      normalized.toolCall = { name: "edit_file", args: { Path: input.file_path } };
+    }
+    const claudeSettingsDirs = [
+      env.CLAUDE_CONFIG_DIR?.trim() ? path6.resolve(env.CLAUDE_CONFIG_DIR) : path6.join(homeDir, ".claude"),
+      ...roots.map((root) => path6.join(root, ".claude"))
+    ];
+    const match2 = handlePreToolUsePayload(normalized, { ...opts, homeDir, protectedPaths, claudeSettingsDirs });
+    const permission = match2.decision === "force_ask" ? "ask" : match2.decision;
+    if (!match2.reason && permission === "ask") return {};
+    return { hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: permission,
+      ...match2.reason ? { permissionDecisionReason: match2.reason } : {}
+    } };
+  }
+  protectedPaths.push(path6.join(homeDir, ".cursor", "hooks.json"), ...roots.map((root) => path6.join(root, ".cursor", "hooks.json")));
+  const isMcp = opts.mode === "cursor-before-mcp" || payload.hook_event_name === "beforeMCPExecution";
+  if (typeof payload.command === "string") {
+    normalized.toolCall = { name: "run_command", args: { CommandLine: payload.command } };
+  }
+  const match = handlePreToolUsePayload(normalized, {
+    ...opts,
+    homeDir,
+    protectedPaths,
+    ...isMcp ? { onPreWriteSnapshot: () => void 0 } : {}
+  });
+  return {
+    permission: match.decision === "force_ask" ? "ask" : match.decision === "deny" ? "deny" : "allow",
+    ...match.reason ? { user_message: match.reason, agent_message: match.reason } : {}
+  };
+}
+
 // src/hook/main.ts
 function readStdinWithTimeout(timeoutMs) {
   return new Promise((resolve) => {
@@ -2509,7 +2604,11 @@ async function runCliHook() {
   } else if (!parseError && mode === "pre-tool-use" && !raw.trim()) {
     parseError = "Empty PreToolUse stdin payload";
   }
-  const out = mode === "session-start" ? handleSessionStartPayload(payload, { parseError }) : handlePreToolUsePayload(payload, { parseError });
+  const out = mode === "session-start" ? handleSessionStartPayload(payload, { parseError }) : parseError ? mode === "pre-tool-use" ? handlePreToolUsePayload(payload, { parseError }) : hookFailureResponse(mode, parseError) : handleHostPreToolUse(payload, {
+    mode,
+    entrypoint: process.argv[1],
+    protectedPaths: process.argv[3] ? [process.argv[3]] : []
+  });
   process.stdout.write(`${JSON.stringify(out)}
 `, () => {
     process.exit(0);

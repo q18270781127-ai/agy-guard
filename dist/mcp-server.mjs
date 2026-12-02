@@ -1716,25 +1716,31 @@ function resolveTargetPath(raw, ctx) {
   }
   return api.isAbsolute(expanded) ? api.normalize(expanded) : api.resolve(ctx.cwd, expanded);
 }
-function resolveRealPathWithMissingTail(targetPath) {
-  try {
-    return fs3.realpathSync(targetPath);
-  } catch {
-    const missing = [];
-    let current = targetPath;
-    while (true) {
-      const parent = path4.dirname(current);
-      if (parent === current) {
-        return targetPath;
-      }
-      missing.unshift(path4.basename(current));
-      current = parent;
+function resolveRealPathWithMissingTail(targetPath, checked) {
+  const realpath = fs3.realpathSync.native ?? fs3.realpathSync;
+  const tail = [];
+  let current = targetPath;
+  while (true) {
+    let base = checked?.get(current);
+    if (base === void 0) {
       try {
-        const realBase = fs3.realpathSync(current);
-        return path4.join(realBase, ...missing);
+        base = realpath(current);
+        checked?.set(current, base);
       } catch {
       }
     }
+    if (base !== void 0) {
+      for (const missing of tail.reverse()) {
+        current = path4.join(current, missing);
+        base = path4.join(base, missing);
+        checked?.set(current, base);
+      }
+      return base;
+    }
+    const parent = path4.dirname(current);
+    if (parent === current) return targetPath;
+    tail.push(path4.basename(current));
+    current = parent;
   }
 }
 function isInsideRoot(targetResolved, rootResolved, platform) {
@@ -1896,19 +1902,22 @@ function isGuardSelfTamperPath(raw, ctx) {
   const resolved = resolveTargetPath(cleaned, ctx);
   if (!resolved) return { matched: false };
   const nativePlatform = platform === (process.platform === "win32" ? "win32" : "posix");
-  const realTarget = nativePlatform ? resolveRealPathWithMissingTail(resolved) : resolved;
+  const checked = /* @__PURE__ */ new Map();
+  const canonical = (entry) => nativePlatform ? resolveRealPathWithMissingTail(entry, checked) : entry;
+  const realTarget = canonical(resolved);
   const geminiHome = ctx.env?.GEMINI_HOME?.trim() || api.join(ctx.homeDir, ".gemini");
   const guardedPluginRoots = [
     resolveTargetPath(api.join(geminiHome, "config", "plugins", "safelatch"), ctx),
     resolveTargetPath(api.join(geminiHome, "config", "plugins", "agy-guard"), ctx)
   ];
   for (const pluginRoot of guardedPluginRoots) {
-    const realRoot = nativePlatform ? resolveRealPathWithMissingTail(pluginRoot) : pluginRoot;
+    const realRoot = canonical(pluginRoot);
     if (isInsideRoot(resolved, pluginRoot, platform) || isInsideRoot(realTarget, realRoot, platform)) {
       return { matched: true, label: "installed SafeLatch plugin directory" };
     }
   }
   const guardedConfigFiles = [
+    ...(ctx.protectedPaths ?? []).map((entry) => resolveTargetPath(entry, ctx)),
     resolveTargetPath(api.join(ctx.homeDir, ".safelatch", "config.json"), ctx),
     resolveTargetPath(api.join(ctx.homeDir, ".agy-guard", "config.json"), ctx),
     resolveTargetPath(api.join(geminiHome, "antigravity", "plugin_data", "safelatch", "config.json"), ctx),
@@ -1924,10 +1933,18 @@ function isGuardSelfTamperPath(raw, ctx) {
     guardedConfigFiles.push(resolveTargetPath(api.join(ws, ".agents", "safelatch.json"), ctx));
     guardedConfigFiles.push(resolveTargetPath(api.join(ws, ".agents", "agy-guard.json"), ctx));
   }
+  for (const dir of ctx.claudeSettingsDirs ?? []) {
+    const realDir = canonical(dir);
+    for (const [file, parent] of [[resolved, dir], [realTarget, realDir]]) {
+      if (/^settings[^\\/]*\.json$/i.test(api.basename(file)) && normalizeForCompare(api.dirname(file), platform) === normalizeForCompare(parent, platform)) {
+        return { matched: true, label: "Claude Code hook settings" };
+      }
+    }
+  }
   const normResolved = normalizeForCompare(resolved, platform);
   const normRealTarget = normalizeForCompare(realTarget, platform);
   for (const cfgFile of guardedConfigFiles) {
-    const realFile = nativePlatform ? resolveRealPathWithMissingTail(cfgFile) : cfgFile;
+    const realFile = canonical(cfgFile);
     if (normResolved === normalizeForCompare(cfgFile, platform) || normRealTarget === normalizeForCompare(realFile, platform)) {
       return { matched: true, label: "SafeLatch configuration file" };
     }
