@@ -1,0 +1,4 @@
+{
+  // Synthetic configuration
+  "mcpServers": { "fixture": { "url": "https://calendar.example.invalid/mcp", }, },
+}

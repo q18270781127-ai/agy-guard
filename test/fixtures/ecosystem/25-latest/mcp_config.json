@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "fixture": {
+      "command": "npx",
+      "args": [
+        "synthetic-sample@latest"
+      ]
+    }
+  }
+}

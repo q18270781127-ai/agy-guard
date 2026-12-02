@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "fixture": {
+      "url": "https://192.0.2.7/mcp"
+    }
+  }
+}

@@ -49,6 +49,8 @@ npx -y safelatch@0.2.1 install
 
 从本地源码构建后，用 `node dist/cli.mjs install --host claude-code`、`--host cursor` 或 `--host all` 注册宿主钩子。卸载时用 `uninstall` 和相同的宿主选项，已有钩子会保留。Claude Code 的 Bash、Write、Edit、MultiEdit 共用快照存储。Cursor 捕获 Shell 写入，并检查载荷中存在的本地 MCP 启动命令。确认提示由 Cursor 的权限模式处理。通用 MCP 调用缺少可供回滚的文件目标。
 
+[离线审计基准及复现方法](docs/benchmarks.md)
+
 ---
 
 ## SafeLatch 覆盖范围

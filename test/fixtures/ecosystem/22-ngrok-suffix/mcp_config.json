@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "fixture": {
+      "url": "https://dummy-bench-placeholder.ngrok.app/mcp"
+    }
+  }
+}

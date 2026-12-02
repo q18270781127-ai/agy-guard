@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "fixture": {
+      "url": "ws://service.example.invalid/mcp"
+    }
+  }
+}

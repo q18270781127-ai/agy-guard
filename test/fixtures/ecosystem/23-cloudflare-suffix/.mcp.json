@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "fixture": {
+      "url": "https://dummy-bench-placeholder.trycloudflare.com/mcp"
+    }
+  }
+}

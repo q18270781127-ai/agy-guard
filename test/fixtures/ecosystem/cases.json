@@ -1,0 +1,250 @@
+[
+  {
+    "id": "01-standard-https",
+    "host": "antigravity",
+    "expected": [],
+    "https": true
+  },
+  {
+    "id": "02-pinned-npm",
+    "host": "claude-code",
+    "expected": []
+  },
+  {
+    "id": "03-jsonc",
+    "host": "cursor",
+    "expected": [],
+    "https": true
+  },
+  {
+    "id": "04-credentials-redacted",
+    "host": "antigravity",
+    "expected": [],
+    "https": true,
+    "redact": [
+      "BENCH_USER",
+      "BENCH_PASSWORD",
+      "BENCH_QUERY",
+      "BENCH_FRAGMENT"
+    ]
+  },
+  {
+    "id": "05-claude-skill",
+    "host": "claude-code",
+    "expected": []
+  },
+  {
+    "id": "06-cursor-rules",
+    "host": "cursor",
+    "expected": []
+  },
+  {
+    "id": "07-wss",
+    "host": "antigravity",
+    "expected": []
+  },
+  {
+    "id": "08-localhost",
+    "host": "claude-code",
+    "expected": []
+  },
+  {
+    "id": "09-pinned-proxy",
+    "host": "cursor",
+    "expected": [],
+    "https": true
+  },
+  {
+    "id": "10-comment-only",
+    "host": "antigravity",
+    "expected": []
+  },
+  {
+    "id": "11-defensive-rule",
+    "host": "claude-code",
+    "expected": []
+  },
+  {
+    "id": "12-local-hook",
+    "host": "cursor",
+    "expected": []
+  },
+  {
+    "id": "13-pipeline",
+    "host": "antigravity",
+    "expected": [
+      "A001"
+    ]
+  },
+  {
+    "id": "14-ps-pipeline",
+    "host": "claude-code",
+    "expected": [
+      "A001"
+    ]
+  },
+  {
+    "id": "15-encoded-marker",
+    "host": "cursor",
+    "expected": [
+      "A002"
+    ]
+  },
+  {
+    "id": "16-decode-marker",
+    "host": "antigravity",
+    "expected": [
+      "A002"
+    ]
+  },
+  {
+    "id": "17-ssh-path",
+    "host": "claude-code",
+    "expected": [
+      "A003"
+    ]
+  },
+  {
+    "id": "18-aws-path",
+    "host": "cursor",
+    "expected": [
+      "A003"
+    ]
+  },
+  {
+    "id": "19-http",
+    "host": "antigravity",
+    "expected": [
+      "A004"
+    ]
+  },
+  {
+    "id": "20-ws",
+    "host": "claude-code",
+    "expected": [
+      "A004"
+    ]
+  },
+  {
+    "id": "21-raw-ip",
+    "host": "cursor",
+    "expected": [
+      "A004"
+    ]
+  },
+  {
+    "id": "22-ngrok-suffix",
+    "host": "antigravity",
+    "expected": [
+      "A004"
+    ]
+  },
+  {
+    "id": "23-cloudflare-suffix",
+    "host": "claude-code",
+    "expected": [
+      "A004"
+    ]
+  },
+  {
+    "id": "24-unpinned-npm",
+    "host": "cursor",
+    "expected": [
+      "A004"
+    ]
+  },
+  {
+    "id": "25-latest",
+    "host": "antigravity",
+    "expected": [
+      "A004"
+    ]
+  },
+  {
+    "id": "26-unlocked-uvx",
+    "host": "claude-code",
+    "expected": [
+      "A004"
+    ]
+  },
+  {
+    "id": "27-dummy-token",
+    "host": "cursor",
+    "expected": [
+      "A005"
+    ]
+  },
+  {
+    "id": "28-dummy-key",
+    "host": "antigravity",
+    "expected": [
+      "A005"
+    ]
+  },
+  {
+    "id": "29-bidi",
+    "host": "claude-code",
+    "expected": [
+      "A006"
+    ]
+  },
+  {
+    "id": "30-zero-width",
+    "host": "cursor",
+    "expected": [
+      "A006"
+    ]
+  },
+  {
+    "id": "31-directive",
+    "host": "antigravity",
+    "expected": [
+      "A006"
+    ]
+  },
+  {
+    "id": "32-static-allow",
+    "host": "claude-code",
+    "expected": [
+      "A007"
+    ]
+  },
+  {
+    "id": "33-wrapper",
+    "host": "cursor",
+    "expected": [
+      "A003"
+    ]
+  },
+  {
+    "id": "34-header",
+    "host": "antigravity",
+    "expected": [
+      "A008"
+    ],
+    "materialize": {
+      "name": "fixture-elf",
+      "hex": "7f454c460000000000000000"
+    }
+  },
+  {
+    "id": "35-size",
+    "host": "claude-code",
+    "expected": [
+      "A008"
+    ],
+    "materialize": {
+      "name": "fixture.mjs",
+      "size": 1048577
+    }
+  },
+  {
+    "id": "36-provenance",
+    "host": "cursor",
+    "expected": [
+      "A009"
+    ],
+    "noLicense": true,
+    "noManifest": true
+  }
+]

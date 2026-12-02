@@ -49,6 +49,8 @@ npx -y safelatch@0.2.1 install
 
 From a local checkout after building, register the additional host hooks with `node dist/cli.mjs install --host claude-code`, `--host cursor`, or `--host all`. Use the same host with `uninstall` to remove SafeLatch registrations. Existing hooks stay registered. Claude Code Bash, Write, Edit, and MultiEdit use the shared snapshot store. Cursor captures shell writes and evaluates local MCP launcher metadata when present. Cursor handles approval in the selected permission mode. General MCP calls lack file targets for rewind.
 
+[Offline audit benchmark and reproduction instructions](docs/benchmarks.md)
+
 ---
 
 ## What SafeLatch covers

@@ -1241,7 +1241,7 @@ function isUnpinnedDynamicCommand(cmd, args) {
   const pkgArg = args.find((a) => !a.startsWith("-"));
   if (!pkgArg) return false;
   const hasPinnedVersion = /@[0-9]+\.[0-9]+/.test(pkgArg) || /==[0-9]+/.test(pkgArg);
-  return hasAutoInstallFlag && !hasPinnedVersion;
+  return (exe === "uvx" || hasAutoInstallFlag) && !hasPinnedVersion;
 }
 function inspectMcpConfig(af, findings) {
   if (!af.content) return;

@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "fixture": {
+      "command": "example",
+      "env": {
+        "TOKEN": "ghp_EXAMPLE00000000000000"
+      }
+    }
+  }
+}

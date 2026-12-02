@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "fixture": {
+      "url": "https://BENCH_USER:BENCH_PASSWORD@service.example.invalid/mcp?token=BENCH_QUERY#BENCH_FRAGMENT"
+    }
+  }
+}
