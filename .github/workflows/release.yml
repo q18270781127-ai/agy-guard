@@ -68,7 +68,12 @@ jobs:
       - run: npm publish --access public --provenance
 
   publish-mcp-registry:
-    if: github.repository == 'safelatch-dev/safelatch' && vars.PUBLISH_NPM == 'true' && vars.PUBLISH_MCP_REGISTRY == 'true'
+    if: >-
+      always() &&
+      github.repository == 'safelatch-dev/safelatch' &&
+      vars.PUBLISH_MCP_REGISTRY == 'true' &&
+      needs.release.result == 'success' &&
+      (needs.publish-npm.result == 'success' || needs.publish-npm.result == 'skipped')
     needs: [release, publish-npm]
     runs-on: ubuntu-latest
     permissions:

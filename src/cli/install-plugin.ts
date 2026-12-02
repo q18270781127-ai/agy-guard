@@ -264,7 +264,7 @@ function prepareExternalHost(host: ExternalHost, opts: PluginInstallOptions, ins
       return remaining.length ? [{ ...group, hooks: remaining }] : [];
     });
     if (install && !found) entries.push({
-      matcher: "Bash|Write|Edit|MultiEdit|mcp__.*",
+      matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*",
       hooks: [{ type: "command", command }],
     });
     if (install || found) {

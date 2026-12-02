@@ -493,9 +493,13 @@ function isGuardSelfTamperPath(raw, ctx) {
   const canonical = (entry) => nativePlatform ? resolveRealPathWithMissingTail(entry, checked) : entry;
   const realTarget = canonical(resolved);
   const geminiHome = ctx.env?.GEMINI_HOME?.trim() || api.join(ctx.homeDir, ".gemini");
+  const claudeHome = ctx.env?.CLAUDE_CONFIG_DIR?.trim() ? resolveTargetPath(ctx.env.CLAUDE_CONFIG_DIR.trim(), ctx) : resolveTargetPath(api.join(ctx.homeDir, ".claude"), ctx);
   const guardedPluginRoots = [
     resolveTargetPath(api.join(geminiHome, "config", "plugins", "safelatch"), ctx),
-    resolveTargetPath(api.join(geminiHome, "config", "plugins", "agy-guard"), ctx)
+    resolveTargetPath(api.join(geminiHome, "config", "plugins", "agy-guard"), ctx),
+    resolveTargetPath(api.join(claudeHome, "safelatch"), ctx),
+    resolveTargetPath(api.join(ctx.homeDir, ".cursor", "safelatch"), ctx),
+    ...(ctx.protectedRoots ?? []).map((entry) => resolveTargetPath(entry, ctx))
   ];
   for (const pluginRoot of guardedPluginRoots) {
     const realRoot = canonical(pluginRoot);
@@ -508,7 +512,9 @@ function isGuardSelfTamperPath(raw, ctx) {
     resolveTargetPath(api.join(ctx.homeDir, ".safelatch", "config.json"), ctx),
     resolveTargetPath(api.join(ctx.homeDir, ".agy-guard", "config.json"), ctx),
     resolveTargetPath(api.join(geminiHome, "antigravity", "plugin_data", "safelatch", "config.json"), ctx),
-    resolveTargetPath(api.join(geminiHome, "antigravity", "plugin_data", "agy-guard", "config.json"), ctx)
+    resolveTargetPath(api.join(geminiHome, "antigravity", "plugin_data", "agy-guard", "config.json"), ctx),
+    resolveTargetPath(api.join(claudeHome, "settings.json"), ctx),
+    resolveTargetPath(api.join(ctx.homeDir, ".cursor", "hooks.json"), ctx)
   ];
   for (const configuredDir of [ctx.env?.PLUGIN_DATA, ctx.env?.SAFELATCH_DATA_DIR, ctx.env?.AGY_GUARD_DATA_DIR]) {
     if (configuredDir?.trim()) {
@@ -2454,6 +2460,7 @@ function handlePreToolUsePayload(payload, opts = {}) {
     const commandLines = extractCommandLines(toolName, args);
     const fileTargets = extractFileTargets(toolName, args, ctx);
     ctx.protectedPaths = opts.protectedPaths;
+    ctx.protectedRoots = opts.protectedRoots;
     ctx.claudeSettingsDirs = opts.claudeSettingsDirs;
     let match = null;
     for (const cmdLine of commandLines) {
@@ -2559,22 +2566,24 @@ function handleHostPreToolUse(payload, opts = {}) {
     conversationId: typeof payload.session_id === "string" ? payload.session_id : void 0
   };
   const protectedPaths = [...opts.protectedPaths ?? []];
+  const protectedRoots = [...opts.protectedRoots ?? []];
   if (opts.entrypoint) {
     const root = path6.resolve(path6.dirname(opts.entrypoint), "..");
+    protectedRoots.push(root);
     protectedPaths.push(path6.join(root, "scripts", "hook.mjs"), path6.join(root, "dist", "hook.mjs"));
   }
   if (host === "claude-code") {
     const tool = payload.tool_name;
     const input = payload.tool_input && typeof payload.tool_input === "object" ? payload.tool_input : {};
     if (tool === "Bash") normalized.toolCall = { name: "run_command", args: { CommandLine: input.command } };
-    else if (tool === "Write" || tool === "Edit" || tool === "MultiEdit") {
-      normalized.toolCall = { name: "edit_file", args: { Path: input.file_path } };
+    else if (tool === "Write" || tool === "Edit" || tool === "MultiEdit" || tool === "NotebookEdit") {
+      normalized.toolCall = { name: "edit_file", args: { Path: input.file_path ?? input.notebook_path } };
     }
     const claudeSettingsDirs = [
       env.CLAUDE_CONFIG_DIR?.trim() ? path6.resolve(env.CLAUDE_CONFIG_DIR) : path6.join(homeDir, ".claude"),
       ...roots.map((root) => path6.join(root, ".claude"))
     ];
-    const match2 = handlePreToolUsePayload(normalized, { ...opts, homeDir, protectedPaths, claudeSettingsDirs });
+    const match2 = handlePreToolUsePayload(normalized, { ...opts, homeDir, protectedPaths, protectedRoots, claudeSettingsDirs });
     const permission = match2.decision === "force_ask" ? "ask" : match2.decision;
     if (!match2.reason && permission === "ask") return {};
     return { hookSpecificOutput: {
@@ -2592,6 +2601,7 @@ function handleHostPreToolUse(payload, opts = {}) {
     ...opts,
     homeDir,
     protectedPaths,
+    protectedRoots,
     ...isMcp ? { onPreWriteSnapshot: () => void 0 } : {}
   });
   return {

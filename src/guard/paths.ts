@@ -6,6 +6,7 @@ export type GuardPlatform = "win32" | "posix";
 export interface PathContext {
   cwd: string;
   protectedPaths?: string[];
+  protectedRoots?: string[];
   claudeSettingsDirs?: string[];
   workspacePaths: string[];
   homeDir: string;
@@ -418,9 +419,15 @@ export function isGuardSelfTamperPath(raw: string, ctx: PathContext): SensitiveP
   const canonical = (entry: string) => nativePlatform ? resolveRealPathWithMissingTail(entry, checked) : entry;
   const realTarget = canonical(resolved);
   const geminiHome = ctx.env?.GEMINI_HOME?.trim() || api.join(ctx.homeDir, ".gemini");
+  const claudeHome = ctx.env?.CLAUDE_CONFIG_DIR?.trim()
+    ? resolveTargetPath(ctx.env.CLAUDE_CONFIG_DIR.trim(), ctx)
+    : resolveTargetPath(api.join(ctx.homeDir, ".claude"), ctx);
   const guardedPluginRoots = [
     resolveTargetPath(api.join(geminiHome, "config", "plugins", "safelatch"), ctx),
     resolveTargetPath(api.join(geminiHome, "config", "plugins", "agy-guard"), ctx),
+    resolveTargetPath(api.join(claudeHome, "safelatch"), ctx),
+    resolveTargetPath(api.join(ctx.homeDir, ".cursor", "safelatch"), ctx),
+    ...(ctx.protectedRoots ?? []).map((entry) => resolveTargetPath(entry, ctx)),
   ];
   for (const pluginRoot of guardedPluginRoots) {
     const realRoot = canonical(pluginRoot);
@@ -435,6 +442,8 @@ export function isGuardSelfTamperPath(raw: string, ctx: PathContext): SensitiveP
     resolveTargetPath(api.join(ctx.homeDir, ".agy-guard", "config.json"), ctx),
     resolveTargetPath(api.join(geminiHome, "antigravity", "plugin_data", "safelatch", "config.json"), ctx),
     resolveTargetPath(api.join(geminiHome, "antigravity", "plugin_data", "agy-guard", "config.json"), ctx),
+    resolveTargetPath(api.join(claudeHome, "settings.json"), ctx),
+    resolveTargetPath(api.join(ctx.homeDir, ".cursor", "hooks.json"), ctx),
   ];
   for (const configuredDir of [ctx.env?.PLUGIN_DATA, ctx.env?.SAFELATCH_DATA_DIR, ctx.env?.AGY_GUARD_DATA_DIR]) {
     if (configuredDir?.trim()) {

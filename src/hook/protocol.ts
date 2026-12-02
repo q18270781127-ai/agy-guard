@@ -45,8 +45,10 @@ export function handleHostPreToolUse(payload: Record<string, unknown>, opts: Ada
     conversationId: typeof payload.session_id === "string" ? payload.session_id : undefined,
   };
   const protectedPaths = [...(opts.protectedPaths ?? [])];
+  const protectedRoots = [...(opts.protectedRoots ?? [])];
   if (opts.entrypoint) {
     const root = path.resolve(path.dirname(opts.entrypoint), "..");
+    protectedRoots.push(root);
     protectedPaths.push(path.join(root, "scripts", "hook.mjs"), path.join(root, "dist", "hook.mjs"));
   }
 
@@ -55,12 +57,12 @@ export function handleHostPreToolUse(payload: Record<string, unknown>, opts: Ada
     const input = payload.tool_input && typeof payload.tool_input === "object"
       ? payload.tool_input as Record<string, unknown> : {};
     if (tool === "Bash") normalized.toolCall = { name: "run_command", args: { CommandLine: input.command } };
-    else if (tool === "Write" || tool === "Edit" || tool === "MultiEdit") {
-      normalized.toolCall = { name: "edit_file", args: { Path: input.file_path } };
+    else if (tool === "Write" || tool === "Edit" || tool === "MultiEdit" || tool === "NotebookEdit") {
+      normalized.toolCall = { name: "edit_file", args: { Path: input.file_path ?? input.notebook_path } };
     }
     const claudeSettingsDirs = [env.CLAUDE_CONFIG_DIR?.trim() ? path.resolve(env.CLAUDE_CONFIG_DIR) : path.join(homeDir, ".claude"),
       ...roots.map((root) => path.join(root, ".claude"))];
-    const match = handlePreToolUsePayload(normalized, { ...opts, homeDir, protectedPaths, claudeSettingsDirs });
+    const match = handlePreToolUsePayload(normalized, { ...opts, homeDir, protectedPaths, protectedRoots, claudeSettingsDirs });
     const permission = match.decision === "force_ask" ? "ask" : match.decision;
     if (!match.reason && permission === "ask") return {};
     return { hookSpecificOutput: {
@@ -77,7 +79,7 @@ export function handleHostPreToolUse(payload: Record<string, unknown>, opts: Ada
   }
   // Inspect stdio launcher metadata without treating it as an upcoming file mutation.
   const match = handlePreToolUsePayload(normalized, {
-    ...opts, homeDir, protectedPaths,
+    ...opts, homeDir, protectedPaths, protectedRoots,
     ...(isMcp ? { onPreWriteSnapshot: () => undefined } : {}),
   });
   return {

@@ -30,7 +30,7 @@ function getFlagValue(args: string[], flag: string): string | undefined {
 
 function formatHelp(): string {
   return [
-    "safelatch 0.2.1 — Offline AI agent security X-Ray, shell-aware rewind, and PreToolUse guard",
+    "safelatch 0.3.0 — Offline AI agent security X-Ray, shell-aware rewind, and PreToolUse guard",
     "",
     "Usage:",
     "  safelatch audit [--path <file-or-dir>] [--workspace <dir>] [--json|--md|--sarif] [--fail-on <severity>]",
@@ -43,9 +43,9 @@ function formatHelp(): string {
     "                                               Restore files from a snapshot",
     "  safelatch check <command> [--json]           Dry-run evaluate a shell command",
     "  safelatch install [--host antigravity|claude-code|cursor|all] [--config <dir>] [--target <dir>] [--skip-enable]",
-    "                                               Install SafeLatch plugin into Antigravity config",
+    "                                               Install SafeLatch hooks (Antigravity, Claude Code, Cursor)",
     "  safelatch uninstall [--host antigravity|claude-code|cursor|all] [--config <dir>] [--target <dir>]",
-    "                                               Uninstall SafeLatch plugin from Antigravity config",
+    "                                               Uninstall SafeLatch hooks (Antigravity, Claude Code, Cursor)",
     "  safelatch status                             Show active configuration and data dir",
     "  safelatch --help | --version",
   ].join("\n");
@@ -62,7 +62,7 @@ export function runCli(argv: string[], opts: CliOptions = {}): CliResult {
     return { exitCode: 0, stdout: `${formatHelp()}\n`, stderr: "" };
   }
   if (cmd === "-v" || cmd === "--version") {
-    return { exitCode: 0, stdout: "0.2.1\n", stderr: "" };
+    return { exitCode: 0, stdout: "0.3.0\n", stderr: "" };
   }
 
   const rest = argv.slice(1);
@@ -70,7 +70,7 @@ export function runCli(argv: string[], opts: CliOptions = {}): CliResult {
 
   if (cmd === "status") {
     const config = loadConfig([cwd], dataDir, homeDir);
-    const out = { version: "0.2.1", cwd, dataDir, config };
+    const out = { version: "0.3.0", cwd, dataDir, config };
     return { exitCode: 0, stdout: `${JSON.stringify(out, null, 2)}\n`, stderr: "" };
   }
 

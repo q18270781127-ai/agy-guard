@@ -1,6 +1,6 @@
 {
   "name": "safelatch",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "mcpName": "io.github.safelatch-dev/safelatch",
   "description": "Offline AI agent plugin, MCP & skill security/capability auditor (Antigravity, Claude Code, Cursor) + shell-aware pre-write snapshot rewind + PreToolUse runtime guard. Zero runtime dependencies.",
   "type": "module",
@@ -21,8 +21,8 @@
     "node": ">=20.0.0"
   },
   "bin": {
-    "safelatch": "./dist/cli.mjs",
-    "safelatch-mcp": "./dist/mcp-server.mjs"
+    "safelatch": "dist/cli.mjs",
+    "safelatch-mcp": "dist/mcp-server.mjs"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org/",
@@ -36,7 +36,10 @@
     "server.json",
     "action.yml",
     "rules/",
-    "assets/",
+    "assets/logo.svg",
+    "assets/demo.svg",
+    "assets/rewind-flow.svg",
+    "docs/",
     "scripts/hook.mjs",
     "scripts/install.mjs",
     "README.md",

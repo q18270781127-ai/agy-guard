@@ -30,7 +30,7 @@
 **1. Run the local audit without installing hooks. The first npm invocation may download the package.**
 
 ```bash
-npx -y safelatch@0.2.1 audit --workspace .
+npx -y safelatch@0.3.0 audit --workspace .
 ```
 
 **2. Install the Antigravity plugin for shell rewind and the runtime guard.**
@@ -40,14 +40,23 @@ npx -y safelatch@0.2.1 audit --workspace .
 agy plugin install https://github.com/safelatch-dev/safelatch
 
 # Antigravity Desktop / Node.js (also auto-migrates legacy `agy-guard` hooks)
-npx -y safelatch@0.2.1 install
+npx -y safelatch@0.3.0 install
 ```
 
 <div align="center">
   <img src="assets/demo.svg" alt="SafeLatch terminal demo showing shell rewind, offline audit, and runtime guard" width="820" />
 </div>
 
-From a local checkout after building, register the additional host hooks with `node dist/cli.mjs install --host claude-code`, `--host cursor`, or `--host all`. Use the same host with `uninstall` to remove SafeLatch registrations. Existing hooks stay registered. Claude Code Bash, Write, Edit, and MultiEdit use the shared snapshot store. Cursor captures shell writes and evaluates local MCP launcher metadata when present. Cursor handles approval in the selected permission mode. General MCP calls lack file targets for rewind.
+**3. Optional: Register runtime snapshot & guard hooks for Claude Code or Cursor** (preserves existing hooks such as `cc-safety-net`):
+
+```bash
+npx -y safelatch@0.3.0 install --host claude-code
+npx -y safelatch@0.3.0 install --host cursor
+# Or register Antigravity + Claude Code + Cursor together:
+npx -y safelatch@0.3.0 install --host all
+```
+
+Use `npx -y safelatch@0.3.0 uninstall --host <host>` to remove only SafeLatch's hook entries. Claude Code (`Bash`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`) and Cursor (`beforeShellExecution`, `beforeMCPExecution`) share the local snapshot store (`safelatch snapshots` / `diff` / `restore`). Cursor handles approval in the selected permission mode and inspects local MCP launcher metadata when present; general MCP calls lack file targets for rewind.
 
 [Offline audit benchmark and reproduction instructions](docs/benchmarks.md)
 
@@ -70,7 +79,7 @@ The scanner reads recognized plugin, hook, MCP, rule, and skill files locally. U
 - **CI & GitHub Code Scanning (`--sarif`)**: The composite action supports optional SARIF upload. Private repositories need GitHub Code Security enabled to upload. Give each scan a distinct `sarif-category` when uploading multiple scans from one workflow.
 
 ```yaml
-- uses: safelatch-dev/safelatch@v0.2.1
+- uses: safelatch-dev/safelatch@v0.3.0
   with:
     path: "."
     fail-on: "high"
@@ -101,7 +110,7 @@ Antigravity’s native `/rewind` misses shell edits. Before supported tool calls
 
 ## Comparison
 
-| Capability | Antigravity Sandbox + `/rewind` | `cc-safety-net` | Static Skill Scanners | **SafeLatch (`v0.2.1`)** |
+| Capability | Antigravity Sandbox + `/rewind` | `cc-safety-net` | Static Skill Scanners | **SafeLatch (`v0.3.0`)** |
 | :--- | :---: | :---: | :---: | :---: |
 | **Offline capability audit and SARIF 2.1.0** | — | — | Partial | **Yes** |
 | **Shell-aware file rewind (`sed -i`, `>`, `tee`, `Set-Content`)** | Misses shell (`#851`) | — | — | **Yes** |

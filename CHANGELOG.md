@@ -2,6 +2,17 @@
 
 All notable changes to `SafeLatch` (`safelatch`, formerly `agy-guard`) will be documented in this file.
 
+## [0.3.0] - 2026-12-03
+
+### Added
+- **Multi-Host Runtime Hooks (`--host claude-code`, `--host cursor`, `--host all`)**: Extended SafeLatch's `PreToolUse` runtime guard and shared SHA-256 pre-write snapshot rewind to Claude Code (`Bash`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`) and Cursor (`beforeShellExecution`, `beforeMCPExecution`), with idempotent install/uninstall that preserves existing hooks (including `cc-safety-net`) and cross-host `G004` self-defense protecting installed `~/.claude/safelatch`, `~/.cursor/safelatch`, and hook configs.
+- **Reproducible Offline Ecosystem Benchmark (`npm run bench:audit`)**: Added 36 labeled synthetic multi-host audit fixtures across `A001`–`A009` and `docs/benchmarks.md` (`24/24` expected findings matched, `0/12` benign false positives, `0/4` standard HTTPS `A004` false positives).
+- **CI Recipes & Visual Diagrams**: Added `docs/ci-recipes.md` (GitHub Actions single/monorepo SARIF, PR gates, GitLab CI, and staged Git `pre-commit` hook), `assets/rewind-flow.svg`, and `assets/social-preview.svg` (`scripts/gen-assets.mjs`).
+
+### Changed & Fixed
+- **Marketplace & MCP Registry Manifest Alignment**: Aligned `plugin.json` strictly with `https://antigravity.google/schemas/v1/plugin.json` (`logo: "assets/logo.svg"`, removed unsupported top-level keys), shortened `server.json` `description` to `<= 100` chars, normalized `package.json` `bin` paths (`dist/cli.mjs`, `dist/mcp-server.mjs`), scoped npm `files` to exclude the GitHub-only `social-preview.png`, and added independent OIDC publishing (`publish-npm` / `publish-mcp-registry`) to `.github/workflows/release.yml`.
+- **Static Audit & Shell Mutation Hardening**: Resolved `scripts/hook.mjs` → `dist/hook.mjs` `pathToFileURL` wrapper imports without false coverage gaps, treated comment-only JSONC `mcp_config.json` cleanly, and expanded shell target tracking (`sed -i.bak` / `-i ''`, `perl -pi.old`, `truncate`, `install`, `cp -t`, PowerShell `sc`/`ac`/`ri`/`mi`/`rni` aliases, `-Enc`, and Windows case folding).
+
 ## [0.2.1] - 2026-12-01
 
 - Keep hard guard decisions across workspace modes and snapshot failures. Confirm commands that exceed the parser's depth limit, resolve protected symlink targets, and reduce prompts for path metadata queries.

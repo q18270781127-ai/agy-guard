@@ -152,7 +152,7 @@ function formatAuditSarif(report, workspaceRoot) {
         tool: {
           driver: {
             name: "SafeLatch",
-            semanticVersion: "0.2.1",
+            semanticVersion: "0.3.0",
             informationUri: "https://github.com/safelatch-dev/safelatch",
             rules: [...rulesById.values()]
           }
@@ -1987,9 +1987,13 @@ function isGuardSelfTamperPath(raw, ctx) {
   const canonical = (entry) => nativePlatform ? resolveRealPathWithMissingTail(entry, checked) : entry;
   const realTarget = canonical(resolved);
   const geminiHome = ctx.env?.GEMINI_HOME?.trim() || api.join(ctx.homeDir, ".gemini");
+  const claudeHome = ctx.env?.CLAUDE_CONFIG_DIR?.trim() ? resolveTargetPath(ctx.env.CLAUDE_CONFIG_DIR.trim(), ctx) : resolveTargetPath(api.join(ctx.homeDir, ".claude"), ctx);
   const guardedPluginRoots = [
     resolveTargetPath(api.join(geminiHome, "config", "plugins", "safelatch"), ctx),
-    resolveTargetPath(api.join(geminiHome, "config", "plugins", "agy-guard"), ctx)
+    resolveTargetPath(api.join(geminiHome, "config", "plugins", "agy-guard"), ctx),
+    resolveTargetPath(api.join(claudeHome, "safelatch"), ctx),
+    resolveTargetPath(api.join(ctx.homeDir, ".cursor", "safelatch"), ctx),
+    ...(ctx.protectedRoots ?? []).map((entry) => resolveTargetPath(entry, ctx))
   ];
   for (const pluginRoot of guardedPluginRoots) {
     const realRoot = canonical(pluginRoot);
@@ -2002,7 +2006,9 @@ function isGuardSelfTamperPath(raw, ctx) {
     resolveTargetPath(api.join(ctx.homeDir, ".safelatch", "config.json"), ctx),
     resolveTargetPath(api.join(ctx.homeDir, ".agy-guard", "config.json"), ctx),
     resolveTargetPath(api.join(geminiHome, "antigravity", "plugin_data", "safelatch", "config.json"), ctx),
-    resolveTargetPath(api.join(geminiHome, "antigravity", "plugin_data", "agy-guard", "config.json"), ctx)
+    resolveTargetPath(api.join(geminiHome, "antigravity", "plugin_data", "agy-guard", "config.json"), ctx),
+    resolveTargetPath(api.join(claudeHome, "settings.json"), ctx),
+    resolveTargetPath(api.join(ctx.homeDir, ".cursor", "hooks.json"), ctx)
   ];
   for (const configuredDir of [ctx.env?.PLUGIN_DATA, ctx.env?.SAFELATCH_DATA_DIR, ctx.env?.AGY_GUARD_DATA_DIR]) {
     if (configuredDir?.trim()) {
@@ -4359,7 +4365,7 @@ function prepareExternalHost(host, opts, install) {
       return remaining.length ? [{ ...group, hooks: remaining }] : [];
     });
     if (install && !found) entries.push({
-      matcher: "Bash|Write|Edit|MultiEdit|mcp__.*",
+      matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*",
       hooks: [{ type: "command", command }]
     });
     if (install || found) {
@@ -4425,7 +4431,7 @@ function getFlagValue(args, flag) {
 }
 function formatHelp() {
   return [
-    "safelatch 0.2.1 \u2014 Offline AI agent security X-Ray, shell-aware rewind, and PreToolUse guard",
+    "safelatch 0.3.0 \u2014 Offline AI agent security X-Ray, shell-aware rewind, and PreToolUse guard",
     "",
     "Usage:",
     "  safelatch audit [--path <file-or-dir>] [--workspace <dir>] [--json|--md|--sarif] [--fail-on <severity>]",
@@ -4438,9 +4444,9 @@ function formatHelp() {
     "                                               Restore files from a snapshot",
     "  safelatch check <command> [--json]           Dry-run evaluate a shell command",
     "  safelatch install [--host antigravity|claude-code|cursor|all] [--config <dir>] [--target <dir>] [--skip-enable]",
-    "                                               Install SafeLatch plugin into Antigravity config",
+    "                                               Install SafeLatch hooks (Antigravity, Claude Code, Cursor)",
     "  safelatch uninstall [--host antigravity|claude-code|cursor|all] [--config <dir>] [--target <dir>]",
-    "                                               Uninstall SafeLatch plugin from Antigravity config",
+    "                                               Uninstall SafeLatch hooks (Antigravity, Claude Code, Cursor)",
     "  safelatch status                             Show active configuration and data dir",
     "  safelatch --help | --version"
   ].join("\n");
@@ -4456,13 +4462,13 @@ function runCli(argv, opts = {}) {
 `, stderr: "" };
   }
   if (cmd === "-v" || cmd === "--version") {
-    return { exitCode: 0, stdout: "0.2.1\n", stderr: "" };
+    return { exitCode: 0, stdout: "0.3.0\n", stderr: "" };
   }
   const rest = argv.slice(1);
   const jsonMode = rest.includes("--json");
   if (cmd === "status") {
     const config = loadConfig([cwd], dataDir, homeDir);
-    const out = { version: "0.2.1", cwd, dataDir, config };
+    const out = { version: "0.3.0", cwd, dataDir, config };
     return { exitCode: 0, stdout: `${JSON.stringify(out, null, 2)}
 `, stderr: "" };
   }

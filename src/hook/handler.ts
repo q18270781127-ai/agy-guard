@@ -37,6 +37,7 @@ export interface HookRuntimeOptions {
   dataDir?: string;
   parseError?: string;
   protectedPaths?: string[];
+  protectedRoots?: string[];
   claudeSettingsDirs?: string[];
   onPreWriteSnapshot?: (args: {
     toolName: string;
@@ -231,6 +232,7 @@ export function handlePreToolUsePayload(
     const fileTargets = extractFileTargets(toolName, args, ctx);
 
     ctx.protectedPaths = opts.protectedPaths;
+    ctx.protectedRoots = opts.protectedRoots;
     ctx.claudeSettingsDirs = opts.claudeSettingsDirs;
     let match: GuardMatch | null = null;
     for (const cmdLine of commandLines) {

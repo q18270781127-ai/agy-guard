@@ -27,10 +27,16 @@ test("Claude Code Bash and structured edits reuse guard, snapshot, and restore",
   for (const name of ["Write", "Edit", "MultiEdit"]) {
     assert.deepEqual(hook(name, { file_path: file, edits: [{ old_string: "original", new_string: "edited" }] }), {});
   }
+  const nb = path.join(opts.cwd, "demo.ipynb");
+  fs.writeFileSync(nb, "{}");
+  assert.deepEqual(hook("NotebookEdit", { notebook_path: nb }), {});
   const snaps = listSnapshots(opts.cwd, opts.dataDir, opts.homeDir);
-  assert.equal(snaps.length, 4);
+  assert.equal(snaps.length, 5);
   fs.writeFileSync(file, "edited");
+  fs.writeFileSync(nb, '{"edited":true}');
   restoreSnapshot(opts.cwd, opts.dataDir, snaps[0]!.id, { homeDir: opts.homeDir });
+  assert.equal(fs.readFileSync(nb, "utf8"), "{}");
+  restoreSnapshot(opts.cwd, opts.dataDir, snaps[1]!.id, { homeDir: opts.homeDir });
   assert.equal(fs.readFileSync(file, "utf8"), "original");
 
   assert.match(JSON.stringify(hook("Bash", { command: "rm -rf /" })), /"permissionDecision":"deny".*G001/);
@@ -94,4 +100,14 @@ test("host installation and uninstallation preserve unrelated Claude and Cursor 
   });
   assert.equal(guard.status, 0, guard.stderr);
   assert.match(guard.stdout, /"permissionDecision":"deny".*G004/);
+  const tamperClaudeDir = handleHostPreToolUse({
+    hook_event_name: "PreToolUse", tool_name: "Bash",
+    tool_input: { command: `rm -rf "${path.join(opts.homeDir, ".claude", "safelatch")}"` }, cwd: opts.cwd,
+  }, opts);
+  assert.match(JSON.stringify(tamperClaudeDir), /"permissionDecision":"deny".*G004/);
+  const tamperCursorDir = handleHostPreToolUse({
+    hook_event_name: "beforeShellExecution",
+    command: `rm -rf "${path.join(opts.homeDir, ".cursor", "safelatch")}"`, cwd: opts.cwd,
+  }, opts);
+  assert.match(JSON.stringify(tamperCursorDir), /"permission":"deny".*G004/);
 });
