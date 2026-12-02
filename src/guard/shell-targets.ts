@@ -89,7 +89,7 @@ export const DELETE_COMMANDS = new Set([
   "ri",
   "unlink",
 ]);
-export const MOVE_COMMANDS = new Set(["mv", "move", "move-item", "ren", "rename-item"]);
+export const MOVE_COMMANDS = new Set(["mv", "mi", "move", "move-item", "ren", "rni", "rename-item"]);
 export const COPY_COMMANDS = new Set(["cp", "copy", "copy-item", "cpi"]);
 
 const PS_WRITE_CMDS = new Set(["set-content", "add-content", "out-file"]);
@@ -100,6 +100,7 @@ const PS_WRITE_FLAG_HINTS = new Set([
   "-filepath",
   "-value",
   "-encoding",
+  "-enc",
   "-force",
   "-nonewline",
   "-append",
@@ -148,24 +149,36 @@ function isSedInPlace(cmd: ParsedCommand): boolean {
   );
 }
 
+function sedBackupSuffix(cmd: ParsedCommand): string | undefined {
+  const skippableSuffix = cmd.args.indexOf("-i");
+  const separate = skippableSuffix >= 0 ? cmd.args[skippableSuffix + 1] : undefined;
+  if (separate && /^\.[\w.-]+$/.test(separate)) return separate;
+  for (const flag of cmd.flags) {
+    const match = /^(?:--in-place=|-[a-zA-Z]*i)(\.[\w.-]+)$/.exec(flag);
+    if (match) return match[1];
+  }
+  return undefined;
+}
+
+function withBackupSuffix(targets: string[], suffix?: string): string[] {
+  return suffix ? targets.flatMap((target) => [target, target + suffix]) : targets;
+}
+
 function extractSedInPlaceTargets(cmd: ParsedCommand): string[] {
   if (!isSedInPlace(cmd)) return [];
-  const hasScriptFlag = cmd.args.some(
-    (a) =>
-      /^-[a-zA-Z]*[ef]/.test(a) && !a.startsWith("--") ||
-      /^--(?:expression|file)(?:=.*)?$/i.test(a),
-  );
+  const hasScriptFlag = cmd.args.some((arg) =>
+    /^-(?:e|f)(?:.+)?$/.test(arg) || /^-[nEri]*[ef]$/.test(arg) || /^--(?:expression|file)(?:=.*)?$/.test(arg));
   const targets: string[] = [];
   let skippedScript = hasScriptFlag;
 
   for (let i = 0; i < cmd.args.length; i++) {
     const arg = cmd.args[i]!;
-    if (arg === "-i" && cmd.args[i + 1] === "") {
+    if (arg === "-i" && (cmd.args[i + 1] === "" || /^\.[\w.-]+$/.test(cmd.args[i + 1] ?? ""))) {
       // macOS BSD `sed -i '' expr file`
       i++;
       continue;
     }
-    if (arg === "-e" || arg === "-f" || arg === "--expression" || arg === "--file") {
+    if (/^-[nEri]*[ef]$/.test(arg) || arg === "--expression" || arg === "--file") {
       i++;
       continue;
     }
@@ -181,7 +194,7 @@ function extractSedInPlaceTargets(cmd: ParsedCommand): string[] {
 
 function isPerlInPlace(cmd: ParsedCommand): boolean {
   // Case-sensitive `-i`, `-i.bak`, `-pi`, `-ni`, `-pie` (NEVER `-Ilib` or `-Mstrict`)
-  return cmd.flags.some((f) => /^-(?:i.*|[pnaelw0]+i[pnaelw0]*)$/.test(f));
+  return cmd.flags.some((f) => /^-(?:i.*|[pnaelw0]+i(?:[pnaelw0]*|\.[\w.-]+))$/.test(f));
 }
 
 function extractPerlInPlaceTargets(cmd: ParsedCommand): string[] {
@@ -230,7 +243,7 @@ function extractPowerShellWriteTargets(cmd: ParsedCommand): string[] {
       explicitPaths.push(cmd.args[++i]!);
       continue;
     }
-    if (/^-(?:value|encoding)$/i.test(arg) && i + 1 < cmd.args.length) {
+    if (/^-(?:value|encoding|enc)$/i.test(arg) && i + 1 < cmd.args.length) {
       i++;
       continue;
     }
@@ -247,12 +260,14 @@ function extractCopyTargets(cmd: ParsedCommand): { sources: string[]; dest?: str
   let dest: string | undefined;
   for (let i = 0; i < cmd.args.length; i++) {
     const arg = cmd.args[i]!;
-    const named = /^-(path|literalpath|destination)(?:[:=](.+))?$/i.exec(arg);
+    const named = /^(?:-(path|literalpath|destination)(?:[:=](.+))?|(-t|--target-directory)(?:=(.+))?)$/i.exec(arg);
     if (named) {
-      const value = named[2] ?? cmd.args[++i];
+      const value = named[2] ?? named[4] ?? cmd.args[++i];
       if (!value) continue;
-      if (named[1]!.toLowerCase() === "destination") dest = value;
+      if (named[3] || named[1]?.toLowerCase() === "destination") dest = value;
       else sources.push(value);
+    } else if (cmd.executable === "install" && /^(?:-[mog]|--mode|--owner|--group|--suffix)$/.test(arg)) {
+      i++;
     } else if (!arg.startsWith("-")) {
       sources.push(arg);
     }
@@ -263,7 +278,7 @@ function extractCopyTargets(cmd: ParsedCommand): { sources: string[]; dest?: str
 function extractMoveTargets(cmd: ParsedCommand, ctx: PathContext): { rawAll: string[]; wsResolved: string[] } {
   const rawAll: string[] = [];
   const wsResolved: string[] = [];
-  const rename = cmd.executable === "ren" || cmd.executable === "rename-item";
+  const rename = ["ren", "rni", "rename-item"].includes(cmd.executable);
   const platform = inferPlatform(ctx);
   const pathApi = platform === "win32" ? path.win32 : path.posix;
 
@@ -371,7 +386,7 @@ export function extractShellMutationTargets(cmd: ParsedCommand, ctx: PathContext
     const mv = extractMoveTargets(cmd, ctx);
     writes.push(...mv.rawAll);
     snapshotCandidates.push(...mv.wsResolved);
-  } else if (COPY_COMMANDS.has(exe)) {
+  } else if (COPY_COMMANDS.has(exe) || (exe === "install" && !cmd.flags.some((flag) => flag === "-d" || flag === "--directory"))) {
     const { sources, dest } = extractCopyTargets(cmd);
     if (dest) {
       writes.push(dest);
@@ -393,13 +408,14 @@ export function extractShellMutationTargets(cmd: ParsedCommand, ctx: PathContext
       }
     }
   } else if (exe === "sed") {
-    const sedTargets = extractSedInPlaceTargets(cmd);
+    const sedTargets = withBackupSuffix(extractSedInPlaceTargets(cmd), sedBackupSuffix(cmd));
     writes.push(...sedTargets);
     for (const t of sedTargets) {
       appendSnapshotTargets(snapshotCandidates, t, ctx);
     }
   } else if (exe === "perl") {
-    const perlTargets = extractPerlInPlaceTargets(cmd);
+    const backup = cmd.flags.map((flag) => /^-[pna]*i(\.[\w.-]+)$/.exec(flag)?.[1]).find(Boolean);
+    const perlTargets = withBackupSuffix(extractPerlInPlaceTargets(cmd), backup);
     writes.push(...perlTargets);
     for (const t of perlTargets) {
       appendSnapshotTargets(snapshotCandidates, t, ctx);
@@ -432,7 +448,11 @@ export function extractShellMutationTargets(cmd: ParsedCommand, ctx: PathContext
       }
     }
   } else if (META_CHANGE_COMMANDS.has(exe)) {
-    metaChanges.push(...extractMetaChangeTargets(cmd));
+    const targets = extractMetaChangeTargets(cmd);
+    metaChanges.push(...targets);
+    if (exe === "truncate") {
+      for (const target of targets) appendSnapshotTargets(snapshotCandidates, target, ctx);
+    }
   }
 
   return { deletes, writes, metaChanges, snapshotCandidates };

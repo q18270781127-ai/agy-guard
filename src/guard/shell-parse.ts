@@ -110,6 +110,10 @@ function splitIntoSegments(input: string): RawSegment[] {
       i++;
       continue;
     }
+    if (ch === "|" && prev === ">") {
+      current += ch;
+      continue;
+    }
     if (ch === "|" && next === "|") {
       pushSegment("||");
       i++;
@@ -185,6 +189,20 @@ export function tokenizeSegment(segment: string): Array<{ value: string; quoted:
       continue;
     }
 
+    if (ch === ">" || ch === "<" || ((ch === "&" || ch === "*") && next === ">")) {
+      const operator = /^(?:[&*]>>?|>>|>\||<{1,3}|>)/.exec(segment.slice(i))?.[0];
+      if (operator) {
+        const fd = !wasQuoted && /^\d+$/.test(buf) && (ch === ">" || ch === "<") ? buf : "";
+        if (fd) {
+          buf = "";
+          inToken = false;
+        }
+        flush();
+        tokens.push({ value: fd + operator, quoted: false });
+        i += operator.length - 1;
+        continue;
+      }
+    }
     if (/\s/.test(ch)) {
       flush();
       continue;
