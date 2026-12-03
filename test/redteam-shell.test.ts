@@ -101,6 +101,23 @@ test("Windows path matching folds case and workspace escapes stay outside", (t) 
   assert.deepEqual(extractShellMutationTargets(parseShellCommands("echo x > linked/file.txt")[0]!, ctx).snapshotCandidates, []);
 });
 
+test("Windows 8.3 short workspace paths match native realpath expansion", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "safelatch-short-path-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const longDir = path.join(tmp, "runneradmin", "workspace");
+  const shortAlias = path.join(tmp, "RUNNER~1", "workspace");
+  fs.mkdirSync(longDir, { recursive: true });
+  fs.mkdirSync(shortAlias, { recursive: true });
+  const real = fs.realpathSync.native ?? fs.realpathSync;
+  t.mock.method(fs.realpathSync, "native", (target: string) => {
+    const resolved = real(target);
+    return resolved.replace(/RUNNER~1/g, "runneradmin");
+  });
+  const ctx = { cwd: shortAlias, workspacePaths: [shortAlias], homeDir: tmp, env: {} };
+  assert.equal(isInsideWorkspace("note.txt", ctx), true);
+  assert.equal(isInsideWorkspace("../outside.txt", ctx), false);
+});
+
 test("shell restoration deletes a recorded new file and refuses later directory contents", (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "safelatch-shell-restore-"));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

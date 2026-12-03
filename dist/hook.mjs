@@ -303,15 +303,18 @@ function resolveTargetPath(raw, ctx) {
   }
   return api.isAbsolute(expanded) ? api.normalize(expanded) : api.resolve(ctx.cwd, expanded);
 }
-function resolveRealPathWithMissingTail(targetPath, checked) {
+function resolveNativeRealPath(p) {
   const realpath = fs2.realpathSync.native ?? fs2.realpathSync;
+  return realpath(p);
+}
+function resolveRealPathWithMissingTail(targetPath, checked) {
   const tail = [];
   let current = targetPath;
   while (true) {
     let base = checked?.get(current);
     if (base === void 0) {
       try {
-        base = realpath(current);
+        base = resolveNativeRealPath(current);
         checked?.set(current, base);
       } catch {
       }
@@ -352,11 +355,10 @@ function getAllowedRoots(ctx) {
   const all = ctx.artifactDir ? [...baseRoots, ctx.artifactDir] : [...baseRoots];
   return all.map((r) => resolveTargetPath(r, { ...ctx, platform }));
 }
-function isInsideAllowedWriteRoots(raw, ctx) {
+function isTargetInsideRoots(raw, roots, ctx) {
   const platform = inferPlatform(ctx);
   const resolved = resolveTargetPath(raw, ctx);
   if (!resolved) return false;
-  const roots = getAllowedRoots(ctx);
   if (!roots.some((root) => isStrictDescendant(resolved, root, platform))) {
     return false;
   }
@@ -364,31 +366,21 @@ function isInsideAllowedWriteRoots(raw, ctx) {
     const anyRootExists = roots.some((r) => fs2.existsSync(r));
     if (anyRootExists) {
       const realTarget = resolveRealPathWithMissingTail(resolved);
-      const realRoots = roots.map((r) => fs2.existsSync(r) ? fs2.realpathSync(r) : r);
+      const realRoots = roots.map((r) => fs2.existsSync(r) ? resolveNativeRealPath(r) : r);
       return realRoots.some((root) => isStrictDescendant(realTarget, root, platform));
     }
   }
   return true;
 }
+function isInsideAllowedWriteRoots(raw, ctx) {
+  return isTargetInsideRoots(raw, getAllowedRoots(ctx), ctx);
+}
 function isInsideWorkspace(raw, ctx) {
   const platform = inferPlatform(ctx);
-  const resolved = resolveTargetPath(raw, ctx);
-  if (!resolved) return false;
   const wsRoots = (ctx.workspacePaths.length > 0 ? ctx.workspacePaths : [ctx.cwd]).map(
     (r) => resolveTargetPath(r, { ...ctx, platform })
   );
-  if (!wsRoots.some((root) => isStrictDescendant(resolved, root, platform))) {
-    return false;
-  }
-  if (platform === (process.platform === "win32" ? "win32" : "posix")) {
-    const anyRootExists = wsRoots.some((r) => fs2.existsSync(r));
-    if (anyRootExists) {
-      const realTarget = resolveRealPathWithMissingTail(resolved);
-      const realRoots = wsRoots.map((r) => fs2.existsSync(r) ? fs2.realpathSync(r) : r);
-      return realRoots.some((root) => isStrictDescendant(realTarget, root, platform));
-    }
-  }
-  return true;
+  return isTargetInsideRoots(raw, wsRoots, ctx);
 }
 function isRootOrCriticalSystemPath(raw, ctx) {
   const platform = inferPlatform(ctx);
@@ -1967,8 +1959,12 @@ import path5 from "node:path";
 var EXCLUDED_DIRS = /* @__PURE__ */ new Set([".git", "node_modules", "dist", "build", ".venv", ".test-dist"]);
 var MAX_DIFF_BYTES = 10 * 1024 * 1024;
 var INFLIGHT_GRACE_MS = 6e4;
+function resolveRealPath(p) {
+  const realpath = fs5.realpathSync.native ?? fs5.realpathSync;
+  return realpath(p);
+}
 function getWorkspaceKey(workspaceRoot) {
-  const canonical = fs5.existsSync(workspaceRoot) ? fs5.realpathSync(workspaceRoot) : workspaceRoot;
+  const canonical = fs5.existsSync(workspaceRoot) ? resolveRealPath(workspaceRoot) : workspaceRoot;
   const platform = /^[a-zA-Z]:[\\/]/.test(canonical) ? "win32" : inferPlatform({ cwd: canonical, workspacePaths: [canonical], homeDir: canonical });
   const norm = normalizeForCompare(canonical, platform);
   return crypto.createHash("sha1").update(norm).digest("hex").slice(0, 16);
@@ -2012,10 +2008,10 @@ function writeFileAtomic(destPath, data, opts = {}) {
   }
 }
 function findOwningWorkspace(absTarget, wsRoots) {
-  const realTarget = fs5.existsSync(absTarget) ? fs5.realpathSync(absTarget) : absTarget;
+  const realTarget = fs5.existsSync(absTarget) ? resolveRealPath(absTarget) : absTarget;
   for (const root of wsRoots) {
     const resolvedRoot = path5.resolve(root);
-    const realRoot = fs5.existsSync(resolvedRoot) ? fs5.realpathSync(resolvedRoot) : resolvedRoot;
+    const realRoot = fs5.existsSync(resolvedRoot) ? resolveRealPath(resolvedRoot) : resolvedRoot;
     const rel = path5.relative(realRoot, realTarget);
     if (rel && rel !== ".." && !rel.startsWith(`..${path5.sep}`) && !path5.isAbsolute(rel)) {
       return resolvedRoot;

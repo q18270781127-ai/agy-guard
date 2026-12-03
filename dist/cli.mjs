@@ -152,7 +152,7 @@ function formatAuditSarif(report, workspaceRoot) {
         tool: {
           driver: {
             name: "SafeLatch",
-            semanticVersion: "0.3.0",
+            semanticVersion: "0.3.1",
             informationUri: "https://github.com/safelatch-dev/safelatch",
             rules: [...rulesById.values()]
           }
@@ -1797,15 +1797,18 @@ function resolveTargetPath(raw, ctx) {
   }
   return api.isAbsolute(expanded) ? api.normalize(expanded) : api.resolve(ctx.cwd, expanded);
 }
-function resolveRealPathWithMissingTail(targetPath, checked) {
+function resolveNativeRealPath(p) {
   const realpath = fs4.realpathSync.native ?? fs4.realpathSync;
+  return realpath(p);
+}
+function resolveRealPathWithMissingTail(targetPath, checked) {
   const tail = [];
   let current = targetPath;
   while (true) {
     let base = checked?.get(current);
     if (base === void 0) {
       try {
-        base = realpath(current);
+        base = resolveNativeRealPath(current);
         checked?.set(current, base);
       } catch {
       }
@@ -1846,11 +1849,10 @@ function getAllowedRoots(ctx) {
   const all = ctx.artifactDir ? [...baseRoots, ctx.artifactDir] : [...baseRoots];
   return all.map((r) => resolveTargetPath(r, { ...ctx, platform }));
 }
-function isInsideAllowedWriteRoots(raw, ctx) {
+function isTargetInsideRoots(raw, roots, ctx) {
   const platform = inferPlatform(ctx);
   const resolved = resolveTargetPath(raw, ctx);
   if (!resolved) return false;
-  const roots = getAllowedRoots(ctx);
   if (!roots.some((root) => isStrictDescendant(resolved, root, platform))) {
     return false;
   }
@@ -1858,31 +1860,21 @@ function isInsideAllowedWriteRoots(raw, ctx) {
     const anyRootExists = roots.some((r) => fs4.existsSync(r));
     if (anyRootExists) {
       const realTarget = resolveRealPathWithMissingTail(resolved);
-      const realRoots = roots.map((r) => fs4.existsSync(r) ? fs4.realpathSync(r) : r);
+      const realRoots = roots.map((r) => fs4.existsSync(r) ? resolveNativeRealPath(r) : r);
       return realRoots.some((root) => isStrictDescendant(realTarget, root, platform));
     }
   }
   return true;
 }
+function isInsideAllowedWriteRoots(raw, ctx) {
+  return isTargetInsideRoots(raw, getAllowedRoots(ctx), ctx);
+}
 function isInsideWorkspace(raw, ctx) {
   const platform = inferPlatform(ctx);
-  const resolved = resolveTargetPath(raw, ctx);
-  if (!resolved) return false;
   const wsRoots = (ctx.workspacePaths.length > 0 ? ctx.workspacePaths : [ctx.cwd]).map(
     (r) => resolveTargetPath(r, { ...ctx, platform })
   );
-  if (!wsRoots.some((root) => isStrictDescendant(resolved, root, platform))) {
-    return false;
-  }
-  if (platform === (process.platform === "win32" ? "win32" : "posix")) {
-    const anyRootExists = wsRoots.some((r) => fs4.existsSync(r));
-    if (anyRootExists) {
-      const realTarget = resolveRealPathWithMissingTail(resolved);
-      const realRoots = wsRoots.map((r) => fs4.existsSync(r) ? fs4.realpathSync(r) : r);
-      return realRoots.some((root) => isStrictDescendant(realTarget, root, platform));
-    }
-  }
-  return true;
+  return isTargetInsideRoots(raw, wsRoots, ctx);
 }
 function isRootOrCriticalSystemPath(raw, ctx) {
   const platform = inferPlatform(ctx);
@@ -3429,8 +3421,12 @@ function appendLog(dataDir, entry) {
 var EXCLUDED_DIRS = /* @__PURE__ */ new Set([".git", "node_modules", "dist", "build", ".venv", ".test-dist"]);
 var MAX_DIFF_BYTES = 10 * 1024 * 1024;
 var INFLIGHT_GRACE_MS = 6e4;
+function resolveRealPath(p) {
+  const realpath = fs7.realpathSync.native ?? fs7.realpathSync;
+  return realpath(p);
+}
 function getWorkspaceKey(workspaceRoot) {
-  const canonical = fs7.existsSync(workspaceRoot) ? fs7.realpathSync(workspaceRoot) : workspaceRoot;
+  const canonical = fs7.existsSync(workspaceRoot) ? resolveRealPath(workspaceRoot) : workspaceRoot;
   const platform = /^[a-zA-Z]:[\\/]/.test(canonical) ? "win32" : inferPlatform({ cwd: canonical, workspacePaths: [canonical], homeDir: canonical });
   const norm = normalizeForCompare(canonical, platform);
   return crypto.createHash("sha1").update(norm).digest("hex").slice(0, 16);
@@ -3481,7 +3477,7 @@ function isSafeRelativeChild(wsRoot, rel, checkSymlinks) {
     return null;
   }
   if (checkSymlinks && fs7.existsSync(wsRoot)) {
-    const realWs = fs7.realpathSync(wsRoot);
+    const realWs = resolveRealPath(wsRoot);
     const segments = back.split(path8.sep).filter(Boolean);
     let current = wsRoot;
     for (let i = 0; i < segments.length; i++) {
@@ -3493,7 +3489,7 @@ function isSafeRelativeChild(wsRoot, rel, checkSymlinks) {
           return null;
         }
         if (i < segments.length - 1 && lst.isDirectory()) {
-          const realCur = fs7.realpathSync(current);
+          const realCur = resolveRealPath(current);
           const relReal = path8.relative(realWs, realCur);
           if (relReal === ".." || relReal.startsWith(`..${path8.sep}`) || path8.isAbsolute(relReal)) {
             return null;
@@ -3507,10 +3503,10 @@ function isSafeRelativeChild(wsRoot, rel, checkSymlinks) {
   return resolved;
 }
 function findOwningWorkspace(absTarget, wsRoots) {
-  const realTarget = fs7.existsSync(absTarget) ? fs7.realpathSync(absTarget) : absTarget;
+  const realTarget = fs7.existsSync(absTarget) ? resolveRealPath(absTarget) : absTarget;
   for (const root of wsRoots) {
     const resolvedRoot = path8.resolve(root);
-    const realRoot = fs7.existsSync(resolvedRoot) ? fs7.realpathSync(resolvedRoot) : resolvedRoot;
+    const realRoot = fs7.existsSync(resolvedRoot) ? resolveRealPath(resolvedRoot) : resolvedRoot;
     const rel = path8.relative(realRoot, realTarget);
     if (rel && rel !== ".." && !rel.startsWith(`..${path8.sep}`) && !path8.isAbsolute(rel)) {
       return resolvedRoot;
@@ -4431,7 +4427,7 @@ function getFlagValue(args, flag) {
 }
 function formatHelp() {
   return [
-    "safelatch 0.3.0 \u2014 Offline AI agent security X-Ray, shell-aware rewind, and PreToolUse guard",
+    "safelatch 0.3.1 \u2014 Offline AI agent security X-Ray, shell-aware rewind, and PreToolUse guard",
     "",
     "Usage:",
     "  safelatch audit [--path <file-or-dir>] [--workspace <dir>] [--json|--md|--sarif] [--fail-on <severity>]",
@@ -4462,13 +4458,13 @@ function runCli(argv, opts = {}) {
 `, stderr: "" };
   }
   if (cmd === "-v" || cmd === "--version") {
-    return { exitCode: 0, stdout: "0.3.0\n", stderr: "" };
+    return { exitCode: 0, stdout: "0.3.1\n", stderr: "" };
   }
   const rest = argv.slice(1);
   const jsonMode = rest.includes("--json");
   if (cmd === "status") {
     const config = loadConfig([cwd], dataDir, homeDir);
-    const out = { version: "0.3.0", cwd, dataDir, config };
+    const out = { version: "0.3.1", cwd, dataDir, config };
     return { exitCode: 0, stdout: `${JSON.stringify(out, null, 2)}
 `, stderr: "" };
   }

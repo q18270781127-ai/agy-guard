@@ -170,15 +170,19 @@ export function resolveTargetPath(raw: string, ctx: PathContext): string {
   return api.isAbsolute(expanded) ? api.normalize(expanded) : api.resolve(ctx.cwd, expanded);
 }
 
-function resolveRealPathWithMissingTail(targetPath: string, checked?: Map<string, string>): string {
+function resolveNativeRealPath(p: string): string {
   const realpath = fs.realpathSync.native ?? fs.realpathSync;
+  return realpath(p);
+}
+
+function resolveRealPathWithMissingTail(targetPath: string, checked?: Map<string, string>): string {
   const tail: string[] = [];
   let current = targetPath;
   while (true) {
     let base = checked?.get(current);
     if (base === undefined) {
       try {
-        base = realpath(current);
+        base = resolveNativeRealPath(current);
         checked?.set(current, base);
       } catch {
         // The closest existing parent can still resolve a junction for a new file.
@@ -224,11 +228,10 @@ export function getAllowedRoots(ctx: PathContext): string[] {
   return all.map((r) => resolveTargetPath(r, { ...ctx, platform }));
 }
 
-export function isInsideAllowedWriteRoots(raw: string, ctx: PathContext): boolean {
+function isTargetInsideRoots(raw: string, roots: string[], ctx: PathContext): boolean {
   const platform = inferPlatform(ctx);
   const resolved = resolveTargetPath(raw, ctx);
   if (!resolved) return false;
-  const roots = getAllowedRoots(ctx);
   if (!roots.some((root) => isStrictDescendant(resolved, root, platform))) {
     return false;
   }
@@ -238,32 +241,23 @@ export function isInsideAllowedWriteRoots(raw: string, ctx: PathContext): boolea
     const anyRootExists = roots.some((r) => fs.existsSync(r));
     if (anyRootExists) {
       const realTarget = resolveRealPathWithMissingTail(resolved);
-      const realRoots = roots.map((r) => (fs.existsSync(r) ? fs.realpathSync(r) : r));
+      const realRoots = roots.map((r) => (fs.existsSync(r) ? resolveNativeRealPath(r) : r));
       return realRoots.some((root) => isStrictDescendant(realTarget, root, platform));
     }
   }
   return true;
 }
 
+export function isInsideAllowedWriteRoots(raw: string, ctx: PathContext): boolean {
+  return isTargetInsideRoots(raw, getAllowedRoots(ctx), ctx);
+}
+
 export function isInsideWorkspace(raw: string, ctx: PathContext): boolean {
   const platform = inferPlatform(ctx);
-  const resolved = resolveTargetPath(raw, ctx);
-  if (!resolved) return false;
   const wsRoots = (ctx.workspacePaths.length > 0 ? ctx.workspacePaths : [ctx.cwd]).map((r) =>
     resolveTargetPath(r, { ...ctx, platform }),
   );
-  if (!wsRoots.some((root) => isStrictDescendant(resolved, root, platform))) {
-    return false;
-  }
-  if (platform === (process.platform === "win32" ? "win32" : "posix")) {
-    const anyRootExists = wsRoots.some((r) => fs.existsSync(r));
-    if (anyRootExists) {
-      const realTarget = resolveRealPathWithMissingTail(resolved);
-      const realRoots = wsRoots.map((r) => (fs.existsSync(r) ? fs.realpathSync(r) : r));
-      return realRoots.some((root) => isStrictDescendant(realTarget, root, platform));
-    }
-  }
-  return true;
+  return isTargetInsideRoots(raw, wsRoots, ctx);
 }
 
 export function isRootOrCriticalSystemPath(raw: string, ctx: PathContext): boolean {

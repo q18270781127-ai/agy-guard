@@ -121,7 +121,7 @@ function formatAuditSarif(report, workspaceRoot) {
         tool: {
           driver: {
             name: "SafeLatch",
-            semanticVersion: "0.3.0",
+            semanticVersion: "0.3.1",
             informationUri: "https://github.com/safelatch-dev/safelatch",
             rules: [...rulesById.values()]
           }
@@ -1716,15 +1716,18 @@ function resolveTargetPath(raw, ctx) {
   }
   return api.isAbsolute(expanded) ? api.normalize(expanded) : api.resolve(ctx.cwd, expanded);
 }
-function resolveRealPathWithMissingTail(targetPath, checked) {
+function resolveNativeRealPath(p) {
   const realpath = fs3.realpathSync.native ?? fs3.realpathSync;
+  return realpath(p);
+}
+function resolveRealPathWithMissingTail(targetPath, checked) {
   const tail = [];
   let current = targetPath;
   while (true) {
     let base = checked?.get(current);
     if (base === void 0) {
       try {
-        base = realpath(current);
+        base = resolveNativeRealPath(current);
         checked?.set(current, base);
       } catch {
       }
@@ -1765,11 +1768,10 @@ function getAllowedRoots(ctx) {
   const all = ctx.artifactDir ? [...baseRoots, ctx.artifactDir] : [...baseRoots];
   return all.map((r) => resolveTargetPath(r, { ...ctx, platform }));
 }
-function isInsideAllowedWriteRoots(raw, ctx) {
+function isTargetInsideRoots(raw, roots, ctx) {
   const platform = inferPlatform(ctx);
   const resolved = resolveTargetPath(raw, ctx);
   if (!resolved) return false;
-  const roots = getAllowedRoots(ctx);
   if (!roots.some((root) => isStrictDescendant(resolved, root, platform))) {
     return false;
   }
@@ -1777,31 +1779,21 @@ function isInsideAllowedWriteRoots(raw, ctx) {
     const anyRootExists = roots.some((r) => fs3.existsSync(r));
     if (anyRootExists) {
       const realTarget = resolveRealPathWithMissingTail(resolved);
-      const realRoots = roots.map((r) => fs3.existsSync(r) ? fs3.realpathSync(r) : r);
+      const realRoots = roots.map((r) => fs3.existsSync(r) ? resolveNativeRealPath(r) : r);
       return realRoots.some((root) => isStrictDescendant(realTarget, root, platform));
     }
   }
   return true;
 }
+function isInsideAllowedWriteRoots(raw, ctx) {
+  return isTargetInsideRoots(raw, getAllowedRoots(ctx), ctx);
+}
 function isInsideWorkspace(raw, ctx) {
   const platform = inferPlatform(ctx);
-  const resolved = resolveTargetPath(raw, ctx);
-  if (!resolved) return false;
   const wsRoots = (ctx.workspacePaths.length > 0 ? ctx.workspacePaths : [ctx.cwd]).map(
     (r) => resolveTargetPath(r, { ...ctx, platform })
   );
-  if (!wsRoots.some((root) => isStrictDescendant(resolved, root, platform))) {
-    return false;
-  }
-  if (platform === (process.platform === "win32" ? "win32" : "posix")) {
-    const anyRootExists = wsRoots.some((r) => fs3.existsSync(r));
-    if (anyRootExists) {
-      const realTarget = resolveRealPathWithMissingTail(resolved);
-      const realRoots = wsRoots.map((r) => fs3.existsSync(r) ? fs3.realpathSync(r) : r);
-      return realRoots.some((root) => isStrictDescendant(realTarget, root, platform));
-    }
-  }
-  return true;
+  return isTargetInsideRoots(raw, wsRoots, ctx);
 }
 function isRootOrCriticalSystemPath(raw, ctx) {
   const platform = inferPlatform(ctx);
@@ -3306,8 +3298,12 @@ var MAX_LOG_BYTES = 5 * 1024 * 1024;
 
 // src/snapshot/store.ts
 var MAX_DIFF_BYTES = 10 * 1024 * 1024;
+function resolveRealPath(p) {
+  const realpath = fs5.realpathSync.native ?? fs5.realpathSync;
+  return realpath(p);
+}
 function getWorkspaceKey(workspaceRoot) {
-  const canonical = fs5.existsSync(workspaceRoot) ? fs5.realpathSync(workspaceRoot) : workspaceRoot;
+  const canonical = fs5.existsSync(workspaceRoot) ? resolveRealPath(workspaceRoot) : workspaceRoot;
   const platform = /^[a-zA-Z]:[\\/]/.test(canonical) ? "win32" : inferPlatform({ cwd: canonical, workspacePaths: [canonical], homeDir: canonical });
   const norm = normalizeForCompare(canonical, platform);
   return crypto.createHash("sha1").update(norm).digest("hex").slice(0, 16);
@@ -3329,7 +3325,7 @@ function isSafeRelativeChild(wsRoot, rel, checkSymlinks) {
     return null;
   }
   if (checkSymlinks && fs5.existsSync(wsRoot)) {
-    const realWs = fs5.realpathSync(wsRoot);
+    const realWs = resolveRealPath(wsRoot);
     const segments = back.split(path6.sep).filter(Boolean);
     let current = wsRoot;
     for (let i = 0; i < segments.length; i++) {
@@ -3341,7 +3337,7 @@ function isSafeRelativeChild(wsRoot, rel, checkSymlinks) {
           return null;
         }
         if (i < segments.length - 1 && lst.isDirectory()) {
-          const realCur = fs5.realpathSync(current);
+          const realCur = resolveRealPath(current);
           const relReal = path6.relative(realWs, realCur);
           if (relReal === ".." || relReal.startsWith(`..${path6.sep}`) || path6.isAbsolute(relReal)) {
             return null;
@@ -3733,7 +3729,7 @@ function processJsonRpcRequest(req, runtime = {}) {
       result: {
         protocolVersion,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "safelatch", version: "0.3.0" }
+        serverInfo: { name: "safelatch", version: "0.3.1" }
       }
     };
   }

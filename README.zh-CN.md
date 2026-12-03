@@ -30,7 +30,7 @@
 **1. 在本地扫描，无需安装钩子。首次运行 npm 命令时可能下载软件包。**
 
 ```bash
-npx -y safelatch@0.3.0 audit --workspace .
+npx -y safelatch@0.3.1 audit --workspace .
 ```
 
 **2. 在 Antigravity CLI 或 Desktop 安装 Shell 回滚与运行时拦截。**
@@ -40,7 +40,7 @@ npx -y safelatch@0.3.0 audit --workspace .
 agy plugin install https://github.com/safelatch-dev/safelatch
 
 # Antigravity Desktop / Node.js 环境（自动清理旧版 `agy-guard` 重复钩子，避免双倍拦截）
-npx -y safelatch@0.3.0 install
+npx -y safelatch@0.3.1 install
 ```
 
 <div align="center">
@@ -50,13 +50,13 @@ npx -y safelatch@0.3.0 install
 **3. 可选：为 Claude Code 或 Cursor 注册写前快照与运行时防护**（幂等合并配置，完整保留 `cc-safety-net` 等已有钩子）：
 
 ```bash
-npx -y safelatch@0.3.0 install --host claude-code
-npx -y safelatch@0.3.0 install --host cursor
+npx -y safelatch@0.3.1 install --host claude-code
+npx -y safelatch@0.3.1 install --host cursor
 # 或一次性为 Antigravity + Claude Code + Cursor 全部注册：
-npx -y safelatch@0.3.0 install --host all
+npx -y safelatch@0.3.1 install --host all
 ```
 
-卸载时执行 `npx -y safelatch@0.3.0 uninstall --host <host>`，仅精准移除 SafeLatch 条目。Claude Code（`Bash`、`Write`、`Edit`、`MultiEdit`、`NotebookEdit`）与 Cursor（`beforeShellExecution`、`beforeMCPExecution`）共用本地快照存储（`safelatch snapshots` / `diff` / `restore`）。Cursor 按所选权限模式处理确认，并检查本地 MCP 启动命令；通用 MCP 调用缺少可供回滚的文件目标。
+卸载时执行 `npx -y safelatch@0.3.1 uninstall --host <host>`，仅精准移除 SafeLatch 条目。Claude Code（`Bash`、`Write`、`Edit`、`MultiEdit`、`NotebookEdit`）与 Cursor（`beforeShellExecution`、`beforeMCPExecution`）共用本地快照存储（`safelatch snapshots` / `diff` / `restore`）。Cursor 按所选权限模式处理确认，并检查本地 MCP 启动命令；通用 MCP 调用缺少可供回滚的文件目标。
 
 [离线审计基准及复现方法](docs/benchmarks.md)
 
@@ -79,7 +79,7 @@ SafeLatch 以 **0 第三方运行依赖、0 网络外连、0 `child_process` 调
 - **GitHub Code Scanning 与 CI Composite Action。** 私有仓库上传 SARIF 需要启用 GitHub Code Security。同一工作流上传多份报告时，为每次调用设置不同的 `sarif-category`。
 
 ```yaml
-- uses: safelatch-dev/safelatch@v0.3.0
+- uses: safelatch-dev/safelatch@v0.3.1
   with:
     path: "."
     fail-on: "high"
@@ -110,7 +110,7 @@ GitHub Actions、GitLab CI 与提交前暂存区检查的完整用法见 [CI 和
 
 ## 方案对比矩阵
 
-| 能力维度 | Antigravity 原生沙箱 + `/rewind` | `cc-safety-net` | 纯静态 Skill 扫描器 | **SafeLatch (`v0.3.0`)** |
+| 能力维度 | Antigravity 原生沙箱 + `/rewind` | `cc-safety-net` | 纯静态 Skill 扫描器 | **SafeLatch (`v0.3.1`)** |
 | :--- | :---: | :---: | :---: | :---: |
 | **本地能力审计与 SARIF 2.1.0 导出** | — | — | 部分支持 | **完整支持** |
 | **Shell 文件变更回滚（`sed -i`、`>`、`tee`、`Set-Content`）** | 无法还原 Shell（`#851`） | — | — | **完整支持** |
@@ -137,7 +137,7 @@ GitHub Actions、GitLab CI 与提交前暂存区检查的完整用法见 [CI 和
 - **Catastrophic `deny`（工作区不可降级）**：`G001`（根目录/家目录/系统目录/工作区根递归删除）、`G002`（磁盘格式化与块设备直写）、`G003`（Fork 炸弹）、`G004`（卸载/禁用或篡改 SafeLatch 插件与配置文件）。
 - **Guardrail `force_ask`**：`G101`（破坏性 Git）、`G102`（下载并管道送入 Shell/PowerShell）、`G103`（敏感凭证与全局 Hook 配置访问）、`G104`（`chmod -R 777`）、`G105`（工作区内递归删除）、`G106`（越界写/敏感文件写）、`G107`（Shell 嵌套超出检查深度）。
 - **Offline Audit（`A001`–`A009`）**：远端执行（`A001`）、混淆执行（`A002`）、敏感路径（`A003`）、明文 HTTP/隧道/未锁版本跑手（`A004`，标准 `https://` 0 扣分）、硬编码密钥（`A005`）、提示词注入与隐藏 Unicode（`A006`）、静态硬编码 `"allow"` 钩子（`A007`）、未审二进制与超大文件（`A008`）、插件缺失 LICENSE/repository 元数据（`A009`）。
-- **兼容升级提示**：从 `0.1.x` (`agy-guard`) 升级运行 `npx -y safelatch@0.3.0 install` 时，会自动清理旧 `plugins/agy-guard` 钩子以防双重触发，并继续兼容读取 `.agents/agy-guard.json` 与 `~/.agy-guard/snapshots` 历史快照。
+- **兼容升级提示**：从 `0.1.x` (`agy-guard`) 升级运行 `npx -y safelatch@0.3.1 install` 时，会自动清理旧 `plugins/agy-guard` 钩子以防双重触发，并继续兼容读取 `.agents/agy-guard.json` 与 `~/.agy-guard/snapshots` 历史快照。
 
 </details>
 

@@ -2,6 +2,11 @@
 
 All notable changes to `SafeLatch` (`safelatch`, formerly `agy-guard`) will be documented in this file.
 
+## [0.3.1] - 2026-12-03
+
+### Fixed
+- **Windows 8.3 Short-Path Workspace Containment**: Unified `isInsideWorkspace`, `isInsideAllowedWriteRoots`, and snapshot workspace resolution onto `fs.realpathSync.native ?? fs.realpathSync` so Windows short-name aliases (such as `C:\Users\RUNNER~1\...` vs `C:\Users\runneradmin\...`) match consistently without triggering false `G106` prompts or skipped snapshots.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added

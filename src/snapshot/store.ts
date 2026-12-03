@@ -60,8 +60,13 @@ export interface RestoreResult {
   dryRun: boolean;
 }
 
+function resolveRealPath(p: string): string {
+  const realpath = fs.realpathSync.native ?? fs.realpathSync;
+  return realpath(p);
+}
+
 function getWorkspaceKey(workspaceRoot: string): string {
-  const canonical = fs.existsSync(workspaceRoot) ? fs.realpathSync(workspaceRoot) : workspaceRoot;
+  const canonical = fs.existsSync(workspaceRoot) ? resolveRealPath(workspaceRoot) : workspaceRoot;
   const platform = /^[a-zA-Z]:[\\/]/.test(canonical)
     ? "win32"
     : inferPlatform({ cwd: canonical, workspacePaths: [canonical], homeDir: canonical });
@@ -126,7 +131,7 @@ function isSafeRelativeChild(wsRoot: string, rel: string, checkSymlinks: boolean
   }
 
   if (checkSymlinks && fs.existsSync(wsRoot)) {
-    const realWs = fs.realpathSync(wsRoot);
+    const realWs = resolveRealPath(wsRoot);
     const segments = back.split(path.sep).filter(Boolean);
     let current = wsRoot;
     for (let i = 0; i < segments.length; i++) {
@@ -139,7 +144,7 @@ function isSafeRelativeChild(wsRoot: string, rel: string, checkSymlinks: boolean
         }
         // Check intermediate directory realpath containment
         if (i < segments.length - 1 && lst.isDirectory()) {
-          const realCur = fs.realpathSync(current);
+          const realCur = resolveRealPath(current);
           const relReal = path.relative(realWs, realCur);
           if (relReal === ".." || relReal.startsWith(`..${path.sep}`) || path.isAbsolute(relReal)) {
             return null;
@@ -154,10 +159,10 @@ function isSafeRelativeChild(wsRoot: string, rel: string, checkSymlinks: boolean
 }
 
 function findOwningWorkspace(absTarget: string, wsRoots: string[]): string | null {
-  const realTarget = fs.existsSync(absTarget) ? fs.realpathSync(absTarget) : absTarget;
+  const realTarget = fs.existsSync(absTarget) ? resolveRealPath(absTarget) : absTarget;
   for (const root of wsRoots) {
     const resolvedRoot = path.resolve(root);
-    const realRoot = fs.existsSync(resolvedRoot) ? fs.realpathSync(resolvedRoot) : resolvedRoot;
+    const realRoot = fs.existsSync(resolvedRoot) ? resolveRealPath(resolvedRoot) : resolvedRoot;
     const rel = path.relative(realRoot, realTarget);
     if (rel && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
       return resolvedRoot;
