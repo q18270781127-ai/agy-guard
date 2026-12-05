@@ -20,6 +20,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-blue.svg)](package.json)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-339933.svg)](package.json)
+[![SafeLatch MCP server](https://glama.ai/mcp/servers/safelatch-dev/safelatch/badges/score.svg)](https://glama.ai/mcp/servers/safelatch-dev/safelatch)
 
 **English** | **[简体中文](README.zh-CN.md)** | **[Tool Comparisons](COMPARISONS.md)**
 
